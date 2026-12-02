@@ -1,0 +1,268 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL_POOLED")
+  directUrl = env("DATABASE_URL")
+}
+
+enum CodeStatus {
+  AVAILABLE
+  ASSIGNED
+  USED
+  INACTIVE
+}
+
+enum CodeAssignmentStatus {
+  ACTIVE
+  EXPIRED
+  REDEEMED
+  CANCELLED
+}
+
+enum AssignmentMode {
+  SEQUENTIAL
+  RANDOM
+}
+
+enum PatientStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum ActivityType {
+  LOGIN
+  CODE_ASSIGNED
+  SESSION_COMPLETE
+}
+
+enum ChatRole {
+  user
+  assistant
+}
+
+enum DocumentSourceType {
+  TEXT
+  URL
+  PDF
+}
+
+enum VideoRecordingStatus {
+  UPLOADED
+  FAILED
+  PERMISSION_DENIED
+}
+
+model Patient {
+  id               String             @id @default(cuid())
+  patientId        String             @unique
+  firstName        String?
+  lastName         String?
+  dob              DateTime
+  pinHash          String
+  status           PatientStatus      @default(ACTIVE)
+  lastLoginAt      DateTime?
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @updatedAt
+  codeAssignments  CodeAssignment[]
+  codes            StimulationCode[]
+  contactMessages  ContactMessage[]
+  outboundMessages OutboundMessage[]
+  chatLogs         ChatLog[]
+  activities       PatientActivity[]
+  recordings       VideoRecording[]
+  surveyResponses  SurveyResponse[]
+}
+
+model AdminUser {
+  id               String            @id @default(cuid())
+  email            String            @unique
+  passwordHash     String
+  name             String?
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+  outboundMessages OutboundMessage[]
+}
+
+model StimulationCode {
+  id            String           @id @default(cuid())
+  code          String
+  label         String?
+  status        CodeStatus       @default(AVAILABLE)
+  sequenceOrder Int?
+  patientId     String
+  createdAt     DateTime         @default(now())
+  updatedAt     DateTime         @updatedAt
+  assignments   CodeAssignment[]
+  patient       Patient          @relation(fields: [patientId], references: [id])
+
+  @@unique([patientId, code])
+}
+
+model CodeAssignment {
+  id           String                @id @default(cuid())
+  patientId    String
+  codeId       String
+  assignedAt   DateTime              @default(now())
+  assignedFor  DateTime
+  redeemedAt   DateTime?
+  status       CodeAssignmentStatus  @default(ACTIVE)
+  modeUsed     AssignmentMode?
+  patient      Patient               @relation(fields: [patientId], references: [id])
+  code         StimulationCode       @relation(fields: [codeId], references: [id])
+  chatLogs     ChatLog[]
+  recordings   VideoRecording[]
+  surveyResponses SurveyResponse[]
+
+  @@unique([patientId, assignedFor])
+  @@index([patientId])
+  @@index([codeId])
+}
+
+model ContactSettings {
+  id             String          @id @default(cuid())
+  studyEmail     String
+  studyPhone     String
+  assignmentMode AssignmentMode  @default(SEQUENTIAL)
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+}
+
+model ContactMessage {
+  id             String   @id @default(cuid())
+  patientId      String?
+  message        String
+  deliveredEmail Boolean  @default(false)
+  deliveredSms   Boolean  @default(false)
+  createdAt      DateTime @default(now())
+  studyEmail     String?
+  studyPhone     String?
+  patient        Patient? @relation(fields: [patientId], references: [id])
+
+  @@index([patientId, createdAt])
+}
+
+model OutboundMessage {
+  id                 String     @id @default(cuid())
+  adminId            String?
+  patientId          String?
+  body               String
+  providerMessageId  String?
+  delivered          Boolean    @default(false)
+  createdAt          DateTime   @default(now())
+  admin              AdminUser? @relation(fields: [adminId], references: [id])
+  patient            Patient?   @relation(fields: [patientId], references: [id])
+
+  @@index([patientId])
+  @@index([adminId])
+}
+
+model ChatLog {
+  id        String   @id @default(cuid())
+  patientId String?
+  codeAssignmentId String?
+  role      ChatRole
+  content   String
+  page      String?
+  retrievedChunks Json?
+  modelName String?
+  responseLatencyMs Int?
+  createdAt DateTime @default(now())
+  patient   Patient? @relation(fields: [patientId], references: [id])
+  codeAssignment CodeAssignment? @relation(fields: [codeAssignmentId], references: [id])
+
+  @@index([patientId, createdAt])
+  @@index([codeAssignmentId])
+}
+
+model PatientActivity {
+  id        String        @id @default(cuid())
+  patientId String
+  type      ActivityType
+  note      String?
+  createdAt DateTime       @default(now())
+  patient   Patient        @relation(fields: [patientId], references: [id])
+
+  @@index([patientId, createdAt])
+}
+
+model VideoRecording {
+  id               String               @id @default(cuid())
+  patientId        String
+  codeAssignmentId String?
+  sessionStartedAt DateTime
+  sessionEndedAt   DateTime?
+  durationSec      Int?
+  status           VideoRecordingStatus
+  storageKey       String?
+  storageUrl       String?
+  failureReason    String?
+  createdAt        DateTime             @default(now())
+  patient          Patient              @relation(fields: [patientId], references: [id])
+  codeAssignment   CodeAssignment?      @relation(fields: [codeAssignmentId], references: [id])
+
+  @@index([patientId, createdAt])
+  @@index([codeAssignmentId])
+}
+
+model StudySettings {
+  id                    String         @id @default(cuid())
+  assignmentMode        AssignmentMode @default(SEQUENTIAL)
+  timezone              String         @default("America/Phoenix")
+  lowCodeThreshold      Int            @default(3)
+  inactiveDaysThreshold Int            @default(7)
+  chatQuotaExceededAt   DateTime?
+  createdAt             DateTime       @default(now())
+  updatedAt             DateTime       @updatedAt
+}
+
+model SurveyResponse {
+  id               String   @id @default(cuid())
+  patientId        String
+  codeAssignmentId String?
+  painScore        Int
+  itchingScore     Int
+  headacheScore    Int
+  fatigueScore     Int
+  dizzinessScore   Int
+  otherEffect1Label String?
+  otherEffect1Score Int?
+  otherEffect2Label String?
+  otherEffect2Score Int?
+  otherEffect3Label String?
+  otherEffect3Score Int?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+  patient          Patient  @relation(fields: [patientId], references: [id])
+  codeAssignment   CodeAssignment? @relation(fields: [codeAssignmentId], references: [id])
+
+  @@index([patientId, createdAt])
+  @@index([codeAssignmentId])
+}
+
+model KnowledgeDocument {
+  id         String             @id @default(cuid())
+  title      String
+  sourceType DocumentSourceType @default(TEXT)
+  contentText String?           @db.Text
+  sourceUrl  String?
+  enabled    Boolean            @default(true)
+  createdAt  DateTime           @default(now())
+  updatedAt  DateTime           @updatedAt
+  chunks     KnowledgeChunk[]
+}
+
+model KnowledgeChunk {
+  id         String   @id @default(cuid())
+  documentId String
+  chunkIndex Int
+  content    String   @db.Text
+  embedding  Float[]
+  createdAt  DateTime @default(now())
+  document   KnowledgeDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
+
+  @@unique([documentId, chunkIndex])
+  @@index([documentId])
+}
