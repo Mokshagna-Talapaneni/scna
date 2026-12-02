@@ -1,3 +1,4 @@
+import { withAdmin } from "@/lib/admin-access";
 import { NextRequest, NextResponse } from "next/server";
 import bcrypt from "bcryptjs";
 import { prisma } from "@/lib/db";
@@ -8,12 +9,12 @@ async function ensureAdmin(req: NextRequest) {
   if (!session) throw new Error("unauthorized");
 }
 
-export async function GET(req: NextRequest) {
+async function handleGET(req: NextRequest) {
   try {
     await ensureAdmin(req);
     const admins = await prisma.adminUser.findMany({
       orderBy: { createdAt: "desc" },
-      select: { id: true, email: true, name: true, createdAt: true, updatedAt: true },
+      select: { id: true, email: true, role: true, name: true, createdAt: true, updatedAt: true },
     });
     return NextResponse.json({ admins });
   } catch (err) {
@@ -24,7 +25,7 @@ export async function GET(req: NextRequest) {
   }
 }
 
-export async function POST(req: NextRequest) {
+async function handlePOST(req: NextRequest) {
   try {
     await ensureAdmin(req);
     const body = await req.json().catch(() => ({}));
@@ -36,10 +37,14 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Email and password are required." }, { status: 400 });
     }
 
+    const role = body.role ?? "SUB_ADMIN";
+    if (!["ADMIN", "SUB_ADMIN"].includes(role) || password.length < 12 || password.length > 72) {
+      return NextResponse.json({ error: "Select a valid role and a password of 12–72 characters." }, { status: 400 });
+    }
     const passwordHash = await bcrypt.hash(password, 10);
     const admin = await prisma.adminUser.create({
-      data: { email, passwordHash, name },
-      select: { id: true, email: true, name: true, createdAt: true },
+      data: { email, passwordHash, name, role },
+      select: { id: true, email: true, role: true, name: true, createdAt: true },
     });
 
     return NextResponse.json({ admin });
@@ -53,3 +58,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Unable to create admin." }, { status: 500 });
   }
 }
+
+export const GET = withAdmin(["ADMIN"], "VIEW", handleGET);
+
+export const POST = withAdmin(["ADMIN"], "EDIT", handlePOST);

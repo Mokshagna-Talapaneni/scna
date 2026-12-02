@@ -1,5 +1,8 @@
 "use client";
 
+import { useAdminSession } from "@/components/AdminSessionContext";
+import { formatStudyTime } from "@/lib/study-time";
+import { downloadAdminExport } from "@/lib/admin-export";
 import { useEffect, useMemo, useState } from "react";
 
 type PatientOption = { id: string; label: string };
@@ -38,9 +41,6 @@ function formatName(p?: SessionRow["patient"] | null) {
   return name ? `${name} (${p.patientId})` : p.patientId;
 }
 
-function formatDateTime(value: string) {
-  return value.replace("T", " ").slice(0, 16);
-}
 
 function summarizeSurvey(survey: SurveySummary) {
   if (!survey) return "—";
@@ -83,45 +83,9 @@ function summarizeChat(chat: SessionRow["chat"]) {
   return `User ${chat.userCount} · Assistant ${chat.assistantCount}`;
 }
 
-function buildSurveyCsv(session: SessionRow) {
-  if (!session.survey) return null;
-  const header = [
-    "assignedFor",
-    "patient",
-    "code",
-    "painScore",
-    "itchingScore",
-    "headacheScore",
-    "fatigueScore",
-    "dizzinessScore",
-    "otherEffect1Label",
-    "otherEffect1Score",
-    "otherEffect2Label",
-    "otherEffect2Score",
-    "otherEffect3Label",
-    "otherEffect3Score",
-  ].join(",") + "\n";
-
-  const row = [
-    session.assignedFor,
-    formatName(session.patient).replace(/,/g, ";"),
-    session.code,
-    session.survey.painScore,
-    session.survey.itchingScore,
-    session.survey.headacheScore,
-    session.survey.fatigueScore,
-    session.survey.dizzinessScore,
-    (session.survey.otherEffect1Label || "").replace(/,/g, ";"),
-    session.survey.otherEffect1Score ?? "",
-    (session.survey.otherEffect2Label || "").replace(/,/g, ";"),
-    session.survey.otherEffect2Score ?? "",
-    (session.survey.otherEffect3Label || "").replace(/,/g, ";"),
-    session.survey.otherEffect3Score ?? "",
-  ].join(",");
-  return header + row;
-}
 
 export default function AdminActivityPage() {
+  const { timezone } = useAdminSession();
   const [patients, setPatients] = useState<PatientOption[]>([]);
   const [sessions, setSessions] = useState<SessionRow[]>([]);
   const [loading, setLoading] = useState(false);
@@ -175,53 +139,21 @@ export default function AdminActivityPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const exportCsv = () => {
-    if (!sessions.length) return;
-    const header = [
-      "assignedFor",
-      "patient",
-      "code",
-      "status",
-      "survey",
-      "recordings",
-      "chat",
-    ].join(",") + "\n";
-    const rows = sessions
-      .map((session) => {
-        const patient = formatName(session.patient).replace(/,/g, ";");
-        const survey = summarizeSurvey(session.survey).replace(/,/g, ";");
-        const recordings = String(session.recordings.count);
-        const chat = summarizeChat(session.chat).replace(/"/g, '""');
-        return [session.assignedFor, patient, session.code, session.status, `"${survey}"`, recordings, `"${chat}"`].join(",");
-      })
-      .join("\n");
-    const blob = new Blob([header + rows], { type: "text/csv" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "sessions.csv";
-    a.click();
-    URL.revokeObjectURL(url);
+  const exportCsv = async () => {
+    try { await downloadAdminExport("/api/admin/activity", { patientId: patientFilter, start, end }, "csv"); }
+    catch (error) { setError((error as Error).message); }
   };
 
-  const exportSurvey = (session: SessionRow) => {
-    if (!session.survey) return;
-    const content = buildSurveyCsv(session);
-    if (!content) return;
-    if (!window.confirm("Export this survey as CSV?")) return;
-    const blob = new Blob([content], { type: "text/csv" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `${session.patient.patientId}-survey-${session.assignedFor.slice(0, 10)}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+
+const exportSurvey = async (session: SessionRow) => {
+    try { await downloadAdminExport("/api/admin/surveys", { sessionId: session.id }); }
+    catch (error) { setError((error as Error).message); }
   };
 
   const rows = useMemo(() => {
     return sessions.map((session) => ({
       id: session.id,
-      time: formatDateTime(session.assignedFor),
+      time: formatStudyTime(session.assignedAt, timezone),
       patient: formatName(session.patient),
       code: session.code,
       survey: summarizeSurvey(session.survey),
@@ -235,7 +167,7 @@ export default function AdminActivityPage() {
       surveyData: session.survey,
       session,
     }));
-  }, [sessions]);
+  }, [sessions, timezone]);
 
   return (
     <div className="admin-panel">
@@ -310,7 +242,7 @@ export default function AdminActivityPage() {
         <table className="simple-table">
           <thead>
             <tr>
-              <th>Session date</th>
+              <th>Code assigned at</th>
               <th>Patient</th>
               <th>Code</th>
               {mode === "overview" && (

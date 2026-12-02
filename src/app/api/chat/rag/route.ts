@@ -1,3 +1,4 @@
+import { readJsonLimited } from "@/lib/request-body";
 import { NextRequest, NextResponse } from "next/server";
 import OpenAI from "openai";
 import { prisma } from "@/lib/db";
@@ -27,17 +28,6 @@ const openaiClient = () => {
   }
   return new OpenAI({ apiKey });
 };
-
-async function resolvePatientRecordId(req: NextRequest, providedId?: string | null) {
-  const session = getPatientSessionFromCookies(req.cookies);
-  if (session?.patientRecordId) return session.patientRecordId;
-  if (!providedId) return null;
-  const match = await prisma.patient.findFirst({
-    where: { OR: [{ id: providedId }, { patientId: providedId }] },
-    select: { id: true },
-  });
-  return match?.id ?? null;
-}
 
 function buildSystemPrompt() {
   return [
@@ -140,24 +130,26 @@ async function respondWithFallback(args: {
 
 export async function POST(req: NextRequest) {
   const started = Date.now();
-  let body: { messages?: ChatMessage[]; pageContext?: string; patientContext?: { patientId?: string } } | null = null;
+  const session = getPatientSessionFromCookies(req.cookies);
+  if (!session) return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
+  const patient = await prisma.patient.findUnique({ where: { id: session.patientRecordId }, select: { status: true } });
+  if (!patient || patient.status !== "ACTIVE") return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
+  let body: { messages?: ChatMessage[]; pageContext?: string };
   try {
-    body = await req.json();
-    const messages = (body?.messages || []) as ChatMessage[];
-    const pageContext = typeof body?.pageContext === "string" ? body.pageContext : null;
-    const providedPatientId =
-      typeof body?.patientContext?.patientId === "string" ? body.patientContext.patientId : null;
-
-    const latestUser = [...messages].reverse().find((m) => m.role === "user");
-    if (!latestUser?.content) {
-      return NextResponse.json({ error: "User message is required." }, { status: 400 });
-    }
-
-    const patientRecordId = await resolvePatientRecordId(req, providedPatientId);
-    const assignment = patientRecordId
-      ? await getTodayAssignmentForPatient(patientRecordId)
-      : null;
-
+    body = await readJsonLimited(req, 32 * 1024) as typeof body;
+  } catch { return NextResponse.json({ error: "Invalid or oversized request." }, { status: 400 }); }
+  if (!body || !Array.isArray(body.messages) || body.messages.length < 1 || body.messages.length > 20 ||
+      body.messages.some((m) => !m || !["user", "assistant"].includes(m.role) ||
+        typeof m.content !== "string" || !m.content.trim() || m.content.length > 2000) ||
+      (body.pageContext !== undefined && (typeof body.pageContext !== "string" || body.pageContext.length > 200))) {
+    return NextResponse.json({ error: "Messages must contain 1–2000 characters; maximum 20 messages." }, { status: 400 });
+  }
+  const latestUser = [...body.messages].reverse().find((m) => m.role === "user");
+  if (!latestUser) return NextResponse.json({ error: "User message is required." }, { status: 400 });
+  const pageContext = body.pageContext ?? null;
+  const patientRecordId = session.patientRecordId;
+  const assignment = await getTodayAssignmentForPatient(patientRecordId);
+  try {
     let retrieved: Awaited<ReturnType<typeof retrieveRelevantChunks>> = [];
     try {
       retrieved = await retrieveRelevantChunks(latestUser.content, { topK: 6 });
@@ -298,18 +290,6 @@ export async function POST(req: NextRequest) {
   } catch (err) {
     const msg = (err as Error).message;
     console.error("Error in /api/chat/rag:", err);
-    const messages = (body?.messages || []) as ChatMessage[];
-    const pageContext = typeof body?.pageContext === "string" ? body.pageContext : null;
-    const providedPatientId =
-      typeof body?.patientContext?.patientId === "string" ? body.patientContext.patientId : null;
-    const latestUser = [...messages].reverse().find((m) => m.role === "user");
-    if (!latestUser?.content) {
-      return NextResponse.json({ error: "User message is required." }, { status: 400 });
-    }
-    const patientRecordId = await resolvePatientRecordId(req, providedPatientId);
-    const assignment = patientRecordId
-      ? await getTodayAssignmentForPatient(patientRecordId)
-      : null;
     if (msg === "OPENAI_API_KEY is not configured on the server") {
       return await respondWithFallback({
         latestUser,

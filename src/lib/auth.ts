@@ -5,17 +5,8 @@ import crypto from "crypto";
 export const PATIENT_SESSION_COOKIE = "patient_session";
 export const ADMIN_SESSION_COOKIE = "admin_session";
 
-export type PatientSessionPayload = {
-  patientRecordId: string;
-  patientId: string;
-  iat: number;
-};
-
-export type AdminSessionPayload = {
-  adminRecordId: string;
-  email: string;
-  iat: number;
-};
+import { isAdminSession, isPatientSession, type AdminSessionPayload, type PatientSessionPayload } from "./session";
+export type { AdminSessionPayload, PatientSessionPayload } from "./session";
 
 function requireSecret() {
   const secret = process.env.AUTH_SECRET;
@@ -49,18 +40,8 @@ export function createPatientSessionToken(payload: PatientSessionPayload) {
 }
 
 export function verifyPatientSessionToken(token: string): PatientSessionPayload | null {
-  const parts = token.split(".");
-  if (parts.length !== 2) return null;
-  const [encodedPayload, signature] = parts;
-  const expected = signPayload(encodedPayload);
-  if (!crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(expected))) {
-    return null;
-  }
-  try {
-    return decodePayload<PatientSessionPayload>(encodedPayload);
-  } catch {
-    return null;
-  }
+  const payload = verifyToken(token);
+  return isPatientSession(payload) ? payload : null;
 }
 
 export async function getPatientSession(): Promise<PatientSessionPayload | null> {
@@ -82,15 +63,17 @@ export function createAdminSessionToken(payload: AdminSessionPayload) {
 }
 
 export function verifyAdminSessionToken(token: string): AdminSessionPayload | null {
-  const parts = token.split(".");
-  if (parts.length !== 2) return null;
-  const [encodedPayload, signature] = parts;
-  const expected = signPayload(encodedPayload);
-  if (!crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(expected))) {
-    return null;
-  }
+  const payload = verifyToken(token);
+  return isAdminSession(payload) ? payload : null;
+}
+function verifyToken(token: string): unknown {
   try {
-    return decodePayload<AdminSessionPayload>(encodedPayload);
+    if (token.length > 4096) return null;
+    const parts = token.split(".");
+    if (parts.length !== 2 || !/^[a-f0-9]{64}$/.test(parts[1])) return null;
+    const [encoded, signature] = parts;
+    if (!crypto.timingSafeEqual(Buffer.from(signature, "hex"), Buffer.from(signPayload(encoded), "hex"))) return null;
+    return decodePayload<unknown>(encoded);
   } catch {
     return null;
   }

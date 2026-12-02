@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 
-export function AdminLogoutBar() {
+export function AdminLogoutBar({ email, role }: { email: string; role: "ADMIN" | "SUB_ADMIN" }) {
   const router = useRouter();
   const [loading, setLoading] = useState(false);
 
@@ -28,6 +28,7 @@ export function AdminLogoutBar() {
         <span>Admin</span>
       </div>
       <div className="admin-logout-links">
+{role === "ADMIN" && <><Link href="/admin/audit">Audit log</Link><Link href="/admin/security">Unlock account</Link></>}
         <Link className="pill-button pill-button-secondary" href="/admin">
           Admin home
         </Link>
@@ -36,7 +37,7 @@ export function AdminLogoutBar() {
         </Link>
       </div>
       <div className="admin-logout-actions">
-        <span className="admin-logout-text">Admin session</span>
+        <span className="admin-logout-text">{email} · {role}</span>
         <button className="pill-button pill-button-secondary" onClick={logout} disabled={loading}>
           {loading ? "Signing out..." : "Log out"}
         </button>

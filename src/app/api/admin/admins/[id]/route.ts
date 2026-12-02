@@ -1,36 +1,29 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
-import { getAdminSessionFromCookies, getAdminSessionFromRequestHeaders } from "@/lib/auth";
+import { withAdmin, requireRole } from "@/lib/admin-access";
 
-async function ensureAdmin(req: NextRequest) {
-  const session = getAdminSessionFromCookies(req.cookies) || getAdminSessionFromRequestHeaders(req.headers);
-  if (!session) throw new Error("unauthorized");
-  return session;
-}
-
-export async function DELETE(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
-  try {
-    const session = await ensureAdmin(req);
-    const { id } = await params;
-
-    const count = await prisma.adminUser.count();
-    if (count <= 1) {
-      return NextResponse.json({ error: "Cannot delete the last admin." }, { status: 400 });
+async function changeAccount(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const actor = await requireRole(["ADMIN"]);
+  const { id } = await params;
+  if (id === actor.adminRecordId) return NextResponse.json({ error: "You cannot remove or change your own access." }, { status: 400 });
+  const deleting = req.method === "DELETE";
+  const body = deleting ? null : await req.json().catch(() => null);
+  if (!deleting && !["ADMIN", "SUB_ADMIN"].includes(body?.role)) return NextResponse.json({ error: "Invalid role." }, { status: 400 });
+  // Serializing account management prevents concurrent deletions/demotions of the last ADMIN.
+  return prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(19343121)`;
+    const currentActor = await tx.adminUser.findUnique({ where: { id: actor.adminRecordId } });
+    if (currentActor?.role !== "ADMIN") return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    const target = await tx.adminUser.findUnique({ where: { id } });
+    if (!target) return NextResponse.json({ error: "Account not found." }, { status: 404 });
+    if (target.role === "ADMIN" && (deleting || body.role === "SUB_ADMIN") &&
+        await tx.adminUser.count({ where: { role: "ADMIN" } }) <= 1) {
+      return NextResponse.json({ error: "Keep at least one ADMIN account." }, { status: 400 });
     }
-
-    if (session.adminRecordId === id) {
-      return NextResponse.json({ error: "You cannot delete the account you are currently signed in with." }, { status: 400 });
-    }
-
-    await prisma.adminUser.delete({ where: { id } });
+    if (deleting) await tx.adminUser.delete({ where: { id } });
+    else await tx.adminUser.update({ where: { id }, data: { role: body.role } });
     return NextResponse.json({ ok: true });
-  } catch (err) {
-    const msg = (err as Error).message;
-    if (msg === "unauthorized") return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    if (msg?.includes("Record to delete does not exist")) {
-      return NextResponse.json({ error: "Admin not found." }, { status: 404 });
-    }
-    console.error("DELETE /api/admin/admins/[id] error", err);
-    return NextResponse.json({ error: "Unable to delete admin." }, { status: 500 });
-  }
+  });
 }
+export const DELETE = withAdmin(["ADMIN"], "DELETE_ADMIN", changeAccount);
+export const PATCH = withAdmin(["ADMIN"], "CHANGE_ROLE", changeAccount);

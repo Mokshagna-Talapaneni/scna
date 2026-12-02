@@ -1,3 +1,4 @@
+import { withAdmin } from "@/lib/admin-access";
 import { NextRequest, NextResponse } from "next/server";
 import { DocumentSourceType } from "@prisma/client";
 import { prisma } from "@/lib/db";
@@ -19,7 +20,7 @@ function normalizeSourceType(value?: string | null) {
   return DocumentSourceType.TEXT;
 }
 
-export async function GET(req: NextRequest) {
+async function handleGET(req: NextRequest) {
   try {
     await ensureAdmin(req);
     const { searchParams } = new URL(req.url);
@@ -44,7 +45,7 @@ export async function GET(req: NextRequest) {
   }
 }
 
-export async function POST(req: NextRequest) {
+async function handlePOST(req: NextRequest) {
   try {
     await ensureAdmin(req);
     const body = await req.json().catch(() => ({}));
@@ -109,3 +110,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Unable to save knowledge source." }, { status: 500 });
   }
 }
+
+export const GET = withAdmin(["ADMIN"], "VIEW", handleGET);
+
+export const POST = withAdmin(["ADMIN"], "EDIT", handlePOST);

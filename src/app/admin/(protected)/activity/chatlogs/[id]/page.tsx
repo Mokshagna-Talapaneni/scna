@@ -1,3 +1,6 @@
+import { getStudyTimezone } from "@/lib/patientCode";
+import { formatStudyTime } from "@/lib/study-time";
+import { requireAdminPage } from "@/lib/admin-access";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/db";
@@ -6,15 +9,14 @@ function formatName(firstName?: string | null, lastName?: string | null) {
   return [firstName, lastName].filter(Boolean).join(" ") || "Unnamed patient";
 }
 
-function formatDateTime(value: Date) {
-  return value.toISOString().replace("T", " ").slice(0, 16);
-}
 
-type ParamsMaybePromise = { params: { id: string } } | { params: Promise<{ id: string }> };
+type ParamsMaybePromise = { params: Promise<{ id: string }> };
 
 export default async function SessionChatLogsPage(ctx: ParamsMaybePromise) {
+  const timezone = await getStudyTimezone();
   const params = await Promise.resolve(ctx.params);
   const id = (params as { id?: string })?.id;
+  await requireAdminPage(`/admin/activity/chatlogs/${id}`);
   if (!id) {
     notFound();
   }
@@ -69,7 +71,7 @@ export default async function SessionChatLogsPage(ctx: ParamsMaybePromise) {
               <tbody>
                 {assignment.chatLogs.map((log) => (
                   <tr key={log.id}>
-                    <td>{formatDateTime(log.createdAt)}</td>
+                    <td>{formatStudyTime(log.createdAt, timezone)}</td>
                     <td>{log.role}</td>
                     <td>{log.page || "—"}</td>
                     <td style={{ whiteSpace: "pre-wrap", maxWidth: "520px" }}>{log.content}</td>

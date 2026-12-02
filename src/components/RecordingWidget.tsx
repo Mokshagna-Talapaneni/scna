@@ -4,53 +4,24 @@ import { useEffect, useRef, useState } from "react";
 import { upload } from "@vercel/blob/client";
 
 type RecordingStatus = "idle" | "starting" | "recording" | "stopping" | "uploading" | "complete" | "permission_denied" | "error";
-type ServerStatus = "UPLOADED" | "FAILED" | "PERMISSION_DENIED";
+type ServerStatus = "PENDING" | "FAILED" | "PERMISSION_DENIED";
 
 type Props = {
   active: boolean;
   preview?: boolean;
 };
 
-async function sendRecording(
-  status: ServerStatus,
-  payload: {
-    startedAt: Date;
-    endedAt: Date;
-    durationSec?: number;
-    failureReason?: string | null;
-    videoBlob?: Blob;
-    storageKey?: string | null;
-    storageUrl?: string | null;
-  }
-) {
+const MAX_RECORDING_BYTES = 300 * 1024 * 1024;
+async function sendRecording(status: ServerStatus, payload: {
+  startedAt: Date; endedAt: Date; durationSec?: number; failureReason?: string | null; recordingId?: string;
+}): Promise<{ recordingId: string; pathname: string } | null> {
   try {
-    const form = new FormData();
-    form.append("status", status);
-    form.append("sessionStartedAt", payload.startedAt.toISOString());
-    form.append("sessionEndedAt", payload.endedAt.toISOString());
-    if (payload.durationSec !== undefined && payload.durationSec !== null) {
-      form.append("durationSec", String(payload.durationSec));
-    }
-    if (payload.failureReason) {
-      form.append("failureReason", payload.failureReason);
-    }
-    if (payload.videoBlob) {
-      form.append("video", payload.videoBlob, "session.webm");
-    }
-    if (payload.storageKey) {
-      form.append("storageKey", payload.storageKey);
-    }
-    if (payload.storageUrl) {
-      form.append("storageUrl", payload.storageUrl);
-    }
     const res = await fetch("/api/patient/recordings", {
-      method: "POST",
-      body: form,
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status, ...payload }),
     });
-    return res.ok;
-  } catch {
-    return false;
-  }
+    return res.ok ? await res.json() : null;
+  } catch { return null; }
 }
 
 export default function RecordingWidget({ active, preview = false }: Props) {
@@ -138,59 +109,36 @@ export default function RecordingWidget({ active, preview = false }: Props) {
       setMessage("Uploading recording securely...");
     }
 
-    let uploadResult: { pathname: string; url: string } | null = null;
+    let pending: { recordingId: string; pathname: string } | null = null;
     try {
-      uploadResult = await upload(
-        `recordings/session-${startedAt.getTime()}.webm`,
-        videoBlob,
-        {
-          access: "private",
-          contentType: "video/webm",
-          multipart: true,
-          handleUploadUrl: "/api/patient/recordings/upload",
-        }
-      );
-    } catch (err) {
-      if (shouldUpdateUi) {
-        setStatus("error");
-        setMessage("Upload did not finish. We logged the issue.");
-      }
-      await sendRecording("FAILED", {
-        startedAt,
-        endedAt,
-        durationSec,
-        failureReason: (err as Error)?.message || "Client upload failed.",
+      if (videoBlob.size > MAX_RECORDING_BYTES) throw new Error("Recording exceeds the upload size limit.");
+      pending = await sendRecording("PENDING", { startedAt, endedAt, durationSec });
+      if (!pending) throw new Error("Unable to prepare recording upload.");
+      await upload(pending.pathname, videoBlob, {
+        access: "private", contentType: "video/webm", multipart: true,
+        handleUploadUrl: "/api/patient/recordings/upload",
       });
+    } catch (err) {
+      await sendRecording("FAILED", { startedAt, endedAt, durationSec,
+        recordingId: pending?.recordingId, failureReason: (err as Error).message });
+      if (shouldUpdateUi) { setStatus("error"); setMessage("Upload did not finish. Please contact the study team."); }
       return;
     }
-
-    const ok = await sendRecording("UPLOADED", {
-      startedAt,
-      endedAt,
-      durationSec,
-      storageKey: uploadResult?.pathname ?? null,
-      storageUrl: uploadResult?.url ?? null,
-    });
-
+    // Only the signed server callback may mark a recording UPLOADED.
+    for (let attempt = 0; attempt < 20; attempt++) {
+      try {
+        const response = await fetch(`/api/patient/recordings?id=${encodeURIComponent(pending.recordingId)}`, { cache: "no-store" });
+        const result = await response.json();
+        if (response.ok && result.status === "UPLOADED") {
+          if (shouldUpdateUi) { setStatus("complete"); setMessage("Recording saved. You can continue."); }
+          return;
+        }
+      } catch { /* The completion callback may still be pending. */ }
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+    }
     if (shouldUpdateUi) {
-      if (!ok) {
-        await sendRecording("FAILED", {
-          startedAt,
-          endedAt,
-          durationSec,
-          failureReason: "Upload metadata failed from the browser.",
-        });
-      }
-      setStatus(ok ? "complete" : "error");
-      setMessage(ok ? "Recording saved. You can continue." : "Upload did not finish. We logged the issue.");
-    } else if (!ok) {
-      // If UI is gone, still try to record failure for logging
-      await sendRecording("FAILED", {
-        startedAt,
-        endedAt,
-        durationSec,
-        failureReason: "Upload failed after navigation.",
-      });
+      setStatus("error");
+      setMessage("Upload sent; confirmation is still pending. Please contact the study team if it does not appear.");
     }
   };
 
@@ -222,7 +170,7 @@ export default function RecordingWidget({ active, preview = false }: Props) {
         videoRef.current.srcObject = stream;
         videoRef.current.play().catch(() => {});
       }
-      const recorder = new MediaRecorder(stream, { mimeType: "video/webm" });
+      const recorder = new MediaRecorder(stream, { mimeType: "video/webm", videoBitsPerSecond: 800_000, audioBitsPerSecond: 64_000 });
       recorderRef.current = recorder;
       chunksRef.current = [];
       const startedAt = new Date();
@@ -230,6 +178,7 @@ export default function RecordingWidget({ active, preview = false }: Props) {
       recorder.ondataavailable = (evt) => {
         if (evt.data && evt.data.size > 0) {
           chunksRef.current.push(evt.data);
+          if (chunksRef.current.reduce((size, chunk) => size + chunk.size, 0) >= MAX_RECORDING_BYTES && recorder.state === "recording") recorder.stop();
         }
       };
       recorder.onstop = () => {
@@ -237,7 +186,7 @@ export default function RecordingWidget({ active, preview = false }: Props) {
         const endTime = new Date();
         uploadBlob(chunksRef.current, startedAt, endTime);
       };
-      recorder.start();
+      recorder.start(1000);
       setStatus("recording");
       //setMessage("Recording ON. A preview is shown above.");
     } catch (err) {
@@ -297,12 +246,13 @@ export default function RecordingWidget({ active, preview = false }: Props) {
         ? "Camera unavailable"
         : status === "complete"
           ? "Recording saved"
-          : "Recording pending";
+          : status === "error" ? "Recording needs attention" : "Recording pending";
 
   return (
     <div className="recording-widget">
       <div className="recording-row">
-        <span className={`recording-badge ${badgeClass}`} />
+        <span className={`recording-badge ${badgeClass}`} aria-hidden="true" />
+        <span aria-hidden="true">{status === "complete" ? "✓" : status === "error" || status === "permission_denied" ? "⚠" : "●"}</span>
         <div>
           <div className="recording-label">{label}</div>
           <div className="recording-subtext">

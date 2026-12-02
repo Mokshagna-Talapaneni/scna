@@ -1,3 +1,4 @@
+import { withAdmin, ALL_ADMIN_ROLES } from "@/lib/admin-access";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { getAdminSessionFromCookies, getAdminSessionFromRequestHeaders } from "@/lib/auth";
@@ -16,7 +17,7 @@ function normalizePhone(value: string) {
   return value.replace(/\s+/g, "");
 }
 
-export async function GET(req: NextRequest) {
+async function handleGET(req: NextRequest) {
   try {
     await ensureAdmin(req);
     const settings = await prisma.contactSettings.findFirst({
@@ -33,7 +34,7 @@ export async function GET(req: NextRequest) {
   }
 }
 
-export async function PUT(req: NextRequest) {
+async function handlePUT(req: NextRequest) {
   try {
     await ensureAdmin(req);
     const body = (await req.json().catch(() => ({}))) as ContactSettingsBody;
@@ -69,3 +70,7 @@ export async function PUT(req: NextRequest) {
     return NextResponse.json({ error: "Unable to save contact settings." }, { status: 500 });
   }
 }
+
+export const GET = withAdmin(ALL_ADMIN_ROLES, "VIEW", handleGET);
+
+export const PUT = withAdmin(["ADMIN"], "EDIT", handlePUT);

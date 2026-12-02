@@ -1,5 +1,7 @@
 "use client";
 
+import { useAdminSession } from "@/components/AdminSessionContext";
+import { formatStudyTime } from "@/lib/study-time";
 import { useEffect, useMemo, useState } from "react";
 
 type SourceType = "TEXT" | "URL" | "PDF";
@@ -33,6 +35,7 @@ const emptyForm: FormState = {
 };
 
 export default function KnowledgeAdminPage() {
+  const { timezone } = useAdminSession();
   const [documents, setDocuments] = useState<KnowledgeDocument[]>([]);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -304,7 +307,7 @@ export default function KnowledgeAdminPage() {
                       <td>{doc.title}</td>
                       <td>{doc.sourceType}</td>
                       <td>{doc.enabled ? "Enabled" : "Disabled"}</td>
-                      <td>{doc.updatedAt?.slice(0, 10)}</td>
+                      <td>{formatStudyTime(doc.updatedAt, timezone)}</td>
                       <td className="table-actions">
                         <button className="btn btn-outline" onClick={() => handleEdit(doc)}>
                           Edit

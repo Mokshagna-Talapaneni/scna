@@ -1,3 +1,4 @@
+import { withAdmin, ALL_ADMIN_ROLES } from "@/lib/admin-access";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { getAdminSessionFromCookies, getAdminSessionFromRequestHeaders } from "@/lib/auth";
@@ -7,7 +8,7 @@ async function ensureAdmin(req: NextRequest) {
   if (!session) throw new Error("unauthorized");
 }
 
-export async function GET(req: NextRequest) {
+async function handleGET(req: NextRequest) {
   try {
     await ensureAdmin(req);
     const { searchParams } = new URL(req.url);
@@ -16,8 +17,10 @@ export async function GET(req: NextRequest) {
     const end = searchParams.get("end");
     const limit = Math.min(parseInt(searchParams.get("limit") || "500", 10), 1000);
 
-    const where: { patientId?: string; createdAt?: { gte?: Date; lte?: Date } } = {};
+    const where: { codeAssignmentId?: string; patientId?: string; createdAt?: { gte?: Date; lte?: Date } } = {};
     if (patientId) where.patientId = patientId;
+    const sessionId = searchParams.get("sessionId");
+    if (sessionId) where.codeAssignmentId = sessionId;
     if (start || end) {
       where.createdAt = {};
       if (start) where.createdAt.gte = new Date(start);
@@ -56,3 +59,5 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: "Unable to fetch surveys." }, { status: 500 });
   }
 }
+
+export const GET = withAdmin(ALL_ADMIN_ROLES, "VIEW", handleGET);

@@ -1,5 +1,8 @@
 "use client";
 
+import { formatStudyTime } from "@/lib/study-time";
+import { useAdminSession } from "@/components/AdminSessionContext";
+import { downloadAdminExport } from "@/lib/admin-export";
 import { useEffect, useMemo, useState } from "react";
 import { CodeStatus, PatientStatus } from "@prisma/client";
 import { useParams } from "next/navigation";
@@ -54,6 +57,7 @@ const Toast = ({ type, message }: { type: "success" | "error"; message: string }
 );
 
 export default function PatientCodesPage() {
+  const { role, timezone } = useAdminSession();
   const params = useParams<{ id: string }>();
   const patientId = params?.id;
 
@@ -157,18 +161,11 @@ export default function PatientCodesPage() {
     }
   };
 
-  const exportCsv = () => {
-    if (!codes.length) return;
-    const header = "code,status,sequenceOrder,createdAt,updatedAt\n";
-    const rows = codes.map((c) => `${c.code},${c.status},${c.sequenceOrder ?? ""},${c.createdAt},${c.updatedAt}`).join("\n");
-    const blob = new Blob([header + rows], { type: "text/csv" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `${patient?.patientId || "codes"}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+  const exportCsv = async () => {
+    try { await downloadAdminExport("/api/admin/codes", { patientId: patientId || "" }, "csv"); }
+    catch (error) { setError((error as Error).message); }
   };
+
 
   const confirmCode = useMemo(() => {
     if (!confirmId) return null;
@@ -310,9 +307,9 @@ export default function PatientCodesPage() {
                     <StatusChip status={c.status} />
                   </td>
                   <td>{c.sequenceOrder ?? "—"}</td>
-                  <td>{c.createdAt.slice(0, 10)}</td>
+                  <td>{formatStudyTime(c.createdAt, timezone)}</td>
                   <td>
-                    {c.status !== CodeStatus.INACTIVE && (
+                    {role === "ADMIN" && c.status !== CodeStatus.INACTIVE && (
                       <button className="pill-button pill-button-danger" onClick={() => setConfirmId(c.id)}>
                         Invalidate
                       </button>
