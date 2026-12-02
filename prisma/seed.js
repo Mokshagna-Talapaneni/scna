@@ -1,14 +1,23 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
 /* Minimal local seed: admin + patient + codes + settings */
+if (process.env.NODE_ENV === "production" || process.env.VERCEL_ENV === "production") {
+  throw new Error("Seeding is disabled in production.");
+}
+if (!process.env.SEED_ADMIN_EMAIL || !process.env.SEED_ADMIN_PASSWORD || !process.env.SEED_PATIENT_PIN) {
+  throw new Error("Explicit local seed credentials are required. Never use participant data.");
+}
+if (!/^[0-9]{4}$/.test(process.env.SEED_PATIENT_PIN) || process.env.SEED_ADMIN_PASSWORD.length < 12) {
+  throw new Error("Use a four-digit fake patient PIN and an admin password of at least 12 characters.");
+}
 const { PrismaClient, AssignmentMode, CodeStatus, PatientStatus } = require("@prisma/client");
 const bcrypt = require("bcryptjs");
 
 const prisma = new PrismaClient();
 
 async function main() {
-  const patientPin = process.env.SEED_PATIENT_PIN || "1234";
-  const adminPassword = process.env.SEED_ADMIN_PASSWORD || "adminpass";
-  const adminEmail = process.env.SEED_ADMIN_EMAIL || "admin@example.com";
+  const patientPin = process.env.SEED_PATIENT_PIN;
+  const adminPassword = process.env.SEED_ADMIN_PASSWORD;
+  const adminEmail = process.env.SEED_ADMIN_EMAIL.trim().toLowerCase();
 
   const [studySettings] = await prisma.$transaction([
     prisma.studySettings.upsert({
@@ -63,17 +72,16 @@ async function main() {
   const passwordHash = await bcrypt.hash(adminPassword, 10);
   await prisma.adminUser.upsert({
     where: { email: adminEmail },
-    update: { passwordHash, name: "Admin" },
+    update: { passwordHash, name: "Admin", role: "ADMIN" },
     create: {
       email: adminEmail,
+      role: "ADMIN",
       name: "Admin",
       passwordHash,
     },
   });
 
   console.log("Seed complete.");
-  console.log(`Patient login -> ID: ${patient.patientId}, DOB: 1990-01-01, PIN: ${patientPin}`);
-  console.log(`Admin login -> email: ${adminEmail}, password: ${adminPassword}`);
   console.log(`Timezone -> ${studySettings.timezone}`);
 }
 

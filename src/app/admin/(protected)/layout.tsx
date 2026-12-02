@@ -1,23 +1,16 @@
 import { ReactNode } from "react";
-import { cookies } from "next/headers";
-import { redirect } from "next/navigation";
-import { getAdminSessionFromCookies } from "@/lib/auth";
+import { requireAdminPage } from "@/lib/admin-access";
+import { getStudyTimezone } from "@/lib/patientCode";
 import { AdminLogoutBar } from "@/components/AdminLogoutBar";
-
-type Props = { children: ReactNode };
-
-export default async function AdminProtectedLayout({ children }: Props) {
-  const store = await cookies();
-  const session = getAdminSessionFromCookies(store);
-  if (!session) {
-    redirect("/admin/login");
-  }
-  return (
-    <div className="admin-shell">
-      <div className="admin-shell-inner">
-        <AdminLogoutBar />
-        {children}
-      </div>
-    </div>
-  );
+import { AdminSessionProvider } from "@/components/AdminSessionContext";
+export const dynamic = "force-dynamic";
+export default async function AdminProtectedLayout({ children }: { children: ReactNode }) {
+  const session = await requireAdminPage("/admin");
+  const timezone = await getStudyTimezone();
+  return <AdminSessionProvider role={session.role} timezone={timezone}>
+    <div className="admin-shell"><div className="admin-shell-inner">
+      <AdminLogoutBar email={session.email} role={session.role} />
+      {children}
+    </div></div>
+  </AdminSessionProvider>;
 }

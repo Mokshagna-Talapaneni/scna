@@ -1,5 +1,8 @@
 "use client";
 
+import { useAdminSession } from "@/components/AdminSessionContext";
+import { formatStudyTime, studyDateKey } from "@/lib/study-time";
+import { downloadAdminExport } from "@/lib/admin-export";
 import { useEffect, useMemo, useState } from "react";
 import { ChatRole } from "@prisma/client";
 
@@ -24,11 +27,9 @@ function formatName(p?: { patientId: string; firstName: string | null; lastName:
   return name ? `${name} (${p.patientId})` : p.patientId;
 }
 
-function formatDateTime(value: string) {
-  return value.replace("T", " ").slice(0, 16);
-}
 
 export default function AdminChatLogsPage() {
+  const { timezone } = useAdminSession();
   const [patients, setPatients] = useState<PatientOption[]>([]);
   const [logs, setLogs] = useState<ChatLogRow[]>([]);
   const [loading, setLoading] = useState(false);
@@ -87,54 +88,24 @@ export default function AdminChatLogsPage() {
     // simple session grouping by calendar date
     const groups: Record<string, ChatLogRow[]> = {};
     logs.forEach((log) => {
-      const day = log.createdAt.slice(0, 10);
+      const day = studyDateKey(log.createdAt, timezone);
       if (!groups[day]) groups[day] = [];
       groups[day].push(log);
     });
     return groups;
-  }, [logs]);
+  }, [logs, timezone]);
 
-  const exportCsv = () => {
-    if (!logs.length) return;
-    const header = "createdAt,patient,role,page,content,model,latencyMs,retrieved\n";
-    const rows = logs
-      .map((l) =>
-        [
-          l.createdAt,
-          formatName(l.patient ?? null).replace(/,/g, ";"),
-          l.role,
-          (l.page || "").replace(/,/g, ";"),
-          `"${l.content.replace(/"/g, '""')}"`,
-          l.modelName ?? "",
-          l.responseLatencyMs ?? "",
-          (l.retrievedChunks ?? [])
-            .map((c) => `${c.title ?? ""}#${c.chunkIndex ?? ""}@${c.score?.toFixed?.(2) ?? ""}`)
-            .join("|"),
-        ].join(",")
-      )
-      .join("\n");
-    const blob = new Blob([header + rows], { type: "text/csv" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "chatlogs.csv";
-    a.click();
-    URL.revokeObjectURL(url);
+  const exportCsv = async () => {
+    try { await downloadAdminExport("/api/admin/chatlogs", { patientId: patientFilter, start, end, q }, "csv"); }
+    catch (error) { setError((error as Error).message); }
   };
 
-  const exportTxt = () => {
-    if (!logs.length) return;
-    const text = logs
-      .map((l) => `[${formatDateTime(l.createdAt)}] ${formatName(l.patient ?? null)} (${l.role}) ${l.page ?? ""}\n${l.content}`)
-      .join("\n\n");
-    const blob = new Blob([text], { type: "text/plain" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "chatlogs.txt";
-    a.click();
-    URL.revokeObjectURL(url);
+
+  const exportTxt = async () => {
+    try { await downloadAdminExport("/api/admin/chatlogs", { patientId: patientFilter, start, end, q }, "txt"); }
+    catch (error) { setError((error as Error).message); }
   };
+
 
   return (
     <div className="admin-panel">
@@ -198,7 +169,7 @@ export default function AdminChatLogsPage() {
           <tbody>
             {logs.map((log) => (
               <tr key={log.id}>
-                <td>{formatDateTime(log.createdAt)}</td>
+                <td>{formatStudyTime(log.createdAt, timezone)}</td>
                 <td>{formatName(log.patient ?? null)}</td>
                 <td>{log.role}</td>
                 <td>{log.page || "—"}</td>
@@ -233,7 +204,7 @@ export default function AdminChatLogsPage() {
             {rows.map((r) => (
               <div key={r.id} className="session-log">
                 <span className="session-log-meta">
-                  {formatDateTime(r.createdAt)} · {formatName(r.patient ?? null)} · {r.role}
+                  {formatStudyTime(r.createdAt, timezone)} · {formatName(r.patient ?? null)} · {r.role}
                 </span>
                 <div className="session-log-content">{r.content}</div>
               </div>

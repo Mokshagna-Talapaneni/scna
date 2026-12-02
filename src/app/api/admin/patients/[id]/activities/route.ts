@@ -1,3 +1,4 @@
+import { withAdmin, ALL_ADMIN_ROLES } from "@/lib/admin-access";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { getAdminSessionFromCookies, getAdminSessionFromRequestHeaders } from "@/lib/auth";
@@ -7,7 +8,7 @@ async function ensureAdmin(req: NextRequest) {
   if (!session) throw new Error("unauthorized");
 }
 
-export async function GET(req: NextRequest, { params }: { params: { id: string } } | { params: Promise<{ id: string }> }) {
+async function handleGET(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
     await ensureAdmin(req);
     const { id } = await params;
@@ -27,3 +28,5 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
     return NextResponse.json({ error: "Unable to fetch activities." }, { status: 500 });
   }
 }
+
+export const GET = withAdmin(ALL_ADMIN_ROLES, "VIEW", handleGET);

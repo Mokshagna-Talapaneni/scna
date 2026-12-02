@@ -1,3 +1,6 @@
+import { getStudyTimezone } from "@/lib/patientCode";
+import { formatStudyTime } from "@/lib/study-time";
+import { requireAdminPage } from "@/lib/admin-access";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/db";
@@ -6,16 +9,14 @@ function formatName(firstName?: string | null, lastName?: string | null) {
   return [firstName, lastName].filter(Boolean).join(" ") || "Unnamed patient";
 }
 
-function formatDateTime(value?: Date | null) {
-  if (!value) return "—";
-  return value.toISOString().replace("T", " ").slice(0, 16);
-}
 
-type ParamsMaybePromise = { params: { id: string } } | { params: Promise<{ id: string }> };
+type ParamsMaybePromise = { params: Promise<{ id: string }> };
 
 export default async function RecordingPlayerPage(ctx: ParamsMaybePromise) {
+  const timezone = await getStudyTimezone();
   const params = await Promise.resolve(ctx.params);
   const id = (params as { id?: string })?.id;
+  await requireAdminPage(`/admin/recordings/${id}`);
   if (!id) {
     notFound();
   }
@@ -38,7 +39,7 @@ export default async function RecordingPlayerPage(ctx: ParamsMaybePromise) {
             <p className="page-subtitle">
               {formatName(recording.patient?.firstName, recording.patient?.lastName)}
               {recording.patient?.patientId ? ` · ${recording.patient?.patientId}` : ""}
-              {recording.sessionStartedAt ? ` · ${formatDateTime(recording.sessionStartedAt)}` : ""}
+              {recording.sessionStartedAt ? ` · ${formatStudyTime(recording.sessionStartedAt, timezone)}` : ""}
             </p>
           </div>
           <Link className="pill-button pill-button-secondary" href="/admin/recordings">
@@ -46,7 +47,7 @@ export default async function RecordingPlayerPage(ctx: ParamsMaybePromise) {
           </Link>
         </div>
 
-        {!recording.storageUrl ? (
+        {!recording.storageKey ? (
           <p className="page-subtitle">Recording is not available.</p>
         ) : (
           <div className="recording-player">

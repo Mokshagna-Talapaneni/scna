@@ -1,3 +1,4 @@
+import { withAdmin } from "@/lib/admin-access";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { getAdminSessionFromCookies, getAdminSessionFromRequestHeaders } from "@/lib/auth";
@@ -8,7 +9,7 @@ async function ensureAdmin(req: NextRequest) {
   if (!session) throw new Error("unauthorized");
 }
 
-export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+async function handlePATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
     await ensureAdmin(req);
     const { id } = await params;
@@ -37,3 +38,5 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     return NextResponse.json({ error: "Unable to update code." }, { status: 500 });
   }
 }
+
+export const PATCH = withAdmin(["ADMIN"], "EDIT", handlePATCH);

@@ -1,20 +1,24 @@
 "use client";
 
+import { useAdminSession } from "@/components/AdminSessionContext";
+import { formatStudyTime } from "@/lib/study-time";
 import { useEffect, useState } from "react";
 
 type AdminRow = {
   id: string;
   email: string;
+  role: "ADMIN" | "SUB_ADMIN";
   name: string | null;
   createdAt: string;
   updatedAt: string;
 };
 
 export default function AdminAccountsPage() {
+  const { timezone } = useAdminSession();
   const [admins, setAdmins] = useState<AdminRow[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [form, setForm] = useState({ email: "", password: "", name: "" });
+  const [form, setForm] = useState({ email: "", password: "", name: "", role: "SUB_ADMIN" });
   const [formError, setFormError] = useState<string | null>(null);
   const [formLoading, setFormLoading] = useState(false);
   const [confirmId, setConfirmId] = useState<string | null>(null);
@@ -56,7 +60,7 @@ export default function AdminAccountsPage() {
       const json = await res.json();
       if (!res.ok) throw new Error(json?.error || "Unable to create admin.");
       setToast({ type: "success", message: "Admin created." });
-      setForm({ email: "", password: "", name: "" });
+      setForm({ email: "", password: "", name: "", role: "SUB_ADMIN" });
       fetchAdmins();
     } catch (err) {
       setFormError((err as Error).message);
@@ -75,6 +79,16 @@ export default function AdminAccountsPage() {
     } catch (err) {
       setToast({ type: "error", message: (err as Error).message });
     }
+  };
+
+  const changeRole = async (id: string, role: string) => {
+    try {
+      const response = await fetch(`/api/admin/admins/${id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ role }) });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Unable to change role.");
+      setToast({ type: "success", message: "Role changed. This account must sign in again." });
+      await fetchAdmins();
+    } catch (error) { setToast({ type: "error", message: (error as Error).message }); }
   };
 
   const confirmDeleteEmail = confirmId ? admins.find((a) => a.id === confirmId)?.email : null;
@@ -124,7 +138,7 @@ export default function AdminAccountsPage() {
             Password
             <input
               className="form-input"
-              type="password"
+              type="password" minLength={12} maxLength={72}
               value={form.password}
               onChange={(e) => setForm((f) => ({ ...f, password: e.target.value }))}
               required
@@ -137,6 +151,11 @@ export default function AdminAccountsPage() {
               value={form.name}
               onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
             />
+          </label>
+          <label className="form-label">Role
+            <select className="form-input" value={form.role} onChange={(e) => setForm((f) => ({ ...f, role: e.target.value }))}>
+              <option value="SUB_ADMIN">SUB_ADMIN</option><option value="ADMIN">ADMIN</option>
+            </select>
           </label>
           {formError && <p className="form-error">{formError}</p>}
           <div className="button-row">
@@ -156,7 +175,7 @@ export default function AdminAccountsPage() {
             <thead>
               <tr>
                 <th>Email</th>
-                <th>Name</th>
+                <th>Name</th><th>Role</th>
                 <th>Created</th>
                 <th></th>
               </tr>
@@ -165,8 +184,8 @@ export default function AdminAccountsPage() {
               {admins.map((a) => (
                 <tr key={a.id}>
                   <td>{a.email}</td>
-                  <td>{a.name || "—"}</td>
-                  <td>{a.createdAt.slice(0, 10)}</td>
+                  <td>{a.name || "—"}</td><td><select aria-label={`Role for ${a.email}`} value={a.role} onChange={(e) => changeRole(a.id, e.target.value)}><option value="SUB_ADMIN">SUB_ADMIN</option><option value="ADMIN">ADMIN</option></select></td>
+                  <td>{formatStudyTime(a.createdAt, timezone)}</td>
                   <td>
                     <button className="pill-button pill-button-danger" onClick={() => setConfirmId(a.id)}>
                       Remove

@@ -1,3 +1,6 @@
+import { readJsonLimited } from "@/lib/request-body";
+import { sessionTimes } from "@/lib/session";
+import { allowLoginIp, allowLoginAccount, clearLoginLock, loginFailure } from "@/lib/login-security";
 import { NextRequest, NextResponse } from "next/server";
 import bcrypt from "bcryptjs";
 import { prisma } from "@/lib/db";
@@ -26,24 +29,15 @@ function datesEqualByDay(a: Date, b: Date) {
 }
 
 export async function POST(req: NextRequest) {
-  const body = (await req.json().catch(() => ({}))) as LoginBody;
-  const patientInput = body.patientId?.trim();
-  const pin = body.pin ?? "";
-  const dobInput = parseDateOnly(body.dob);
+  try {
+  if (!await allowLoginIp(req, "patient")) return loginFailure();
+  const body = (await readJsonLimited(req, 4096)) as LoginBody;
+  const patientInput = typeof body.patientId === "string" ? body.patientId.trim() : "";
+  const pin = typeof body.pin === "string" ? body.pin : "";
+  const dobInput = parseDateOnly(typeof body.dob === "string" ? body.dob : undefined);
 
-  if (!patientInput || !dobInput || !pin) {
-    return NextResponse.json(
-      { error: "Patient ID, date of birth, and 4-digit PIN are required." },
-      { status: 400 }
-    );
-  }
-
-  if (!process.env.AUTH_SECRET) {
-    return NextResponse.json(
-      { error: "Server is missing AUTH_SECRET. Please set it and redeploy." },
-      { status: 500 }
-    );
-  }
+  if (!patientInput || patientInput.length > 254 || !dobInput || !/^\d{4}$/.test(pin)) return loginFailure();
+  if (!await allowLoginAccount("patient", patientInput)) return loginFailure();
 
   let patient = await prisma.patient.findUnique({
     where: { patientId: patientInput },
@@ -66,29 +60,27 @@ export async function POST(req: NextRequest) {
       if (matches.length === 1) {
         patient = matches[0];
       } else if (matches.length > 1) {
-        return NextResponse.json(
-          { error: "Multiple patients match that name. Please use your ID." },
-          { status: 409 }
-        );
+        return loginFailure();
       }
     }
   }
 
+  // Resolve aliases to the canonical ID so name and ID attempts share a lock.
+  if (patient && patientInput.toLowerCase() !== patient.patientId.toLowerCase() &&
+      !await allowLoginAccount("patient", patient.patientId)) return loginFailure();
+  const pinOk = await bcrypt.compare(pin, patient?.pinHash ?? "$2b$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy");
   if (!patient || patient.status === PatientStatus.INACTIVE) {
-    return NextResponse.json(
-      { error: "Invalid credentials." },
-      { status: 401 }
-    );
+    return loginFailure();
   }
 
   const dobMatches = datesEqualByDay(patient.dob, dobInput);
   if (!dobMatches) {
-    return NextResponse.json({ error: "Invalid credentials." }, { status: 401 });
+    return loginFailure();
   }
 
-  const pinOk = await bcrypt.compare(pin, patient.pinHash);
+
   if (!pinOk) {
-    return NextResponse.json({ error: "Invalid credentials." }, { status: 401 });
+    return loginFailure();
   }
 
   await prisma.patient.update({
@@ -127,8 +119,12 @@ export async function POST(req: NextRequest) {
   setPatientSessionCookie(res, {
     patientRecordId: patient.id,
     patientId: patient.patientId,
-    iat: Date.now(),
+    ...sessionTimes(),
   });
 
+  await clearLoginLock("patient", patientInput);
+  await clearLoginLock("patient", patient.patientId);
+  res.headers.set("Cache-Control", "no-store");
   return res;
+  } catch { return loginFailure(); }
 }

@@ -1,3 +1,6 @@
+import { getStudyTimezone } from "@/lib/patientCode";
+import { formatStudyTime } from "@/lib/study-time";
+import { requireAdminPage } from "@/lib/admin-access";
 import Link from "next/link";
 import { prisma } from "@/lib/db";
 import { CodeStatus, PatientStatus } from "@prisma/client";
@@ -6,10 +9,6 @@ function formatName(firstName?: string | null, lastName?: string | null) {
   return [firstName, lastName].filter(Boolean).join(" ") || "Unnamed patient";
 }
 
-function formatDate(date?: Date | null) {
-  if (!date) return "—";
-  return date.toISOString().slice(0, 10);
-}
 
 function daysAgo(date?: Date | null) {
   if (!date) return Infinity;
@@ -19,13 +18,13 @@ function daysAgo(date?: Date | null) {
 }
 
 export default async function AdminDashboardPage() {
+  const timezone = await getStudyTimezone();
+  await requireAdminPage("/admin/dashboard");
   const settings =
     (await prisma.studySettings.findFirst({
       orderBy: { createdAt: "desc" },
     })) ??
-    (await prisma.studySettings.create({
-      data: {},
-    }));
+    ({ lowCodeThreshold: 3, inactiveDaysThreshold: 7, chatQuotaExceededAt: null });
 
   const patients = await prisma.patient.findMany({
     select: {
@@ -114,7 +113,7 @@ export default async function AdminDashboardPage() {
                   <tr key={p.id}>
                     <td>{p.patientId}</td>
                     <td>{formatName(p.firstName, p.lastName)}</td>
-                    <td>{formatDate(p.lastLoginAt)}</td>
+                    <td>{formatStudyTime(p.lastLoginAt, timezone)}</td>
                     <td>{p.status}</td>
                   </tr>
                 ))}

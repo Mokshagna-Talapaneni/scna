@@ -1,5 +1,8 @@
 "use client";
 
+import { useAdminSession } from "@/components/AdminSessionContext";
+import { formatStudyTime } from "@/lib/study-time";
+import { downloadAdminExport } from "@/lib/admin-export";
 import { useEffect, useState } from "react";
 
 type PatientOption = { id: string; label: string };
@@ -27,11 +30,9 @@ function formatName(p?: SurveyRow["patient"] | null) {
   return name ? `${name} (${p.patientId})` : p.patientId;
 }
 
-function formatDateTime(value: string) {
-  return value.replace("T", " ").slice(0, 16);
-}
 
 export default function AdminSurveysPage() {
+  const { timezone } = useAdminSession();
   const [patients, setPatients] = useState<PatientOption[]>([]);
   const [surveys, setSurveys] = useState<SurveyRow[]>([]);
   const [loading, setLoading] = useState(false);
@@ -84,51 +85,11 @@ export default function AdminSurveysPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const exportCsv = () => {
-    if (!surveys.length) return;
-    const header = [
-      "createdAt",
-      "patient",
-      "painScore",
-      "itchingScore",
-      "headacheScore",
-      "fatigueScore",
-      "dizzinessScore",
-      "otherEffect1Label",
-      "otherEffect1Score",
-      "otherEffect2Label",
-      "otherEffect2Score",
-      "otherEffect3Label",
-      "otherEffect3Score",
-    ].join(",") + "\n";
-
-    const rows = surveys
-      .map((s) =>
-        [
-          s.createdAt,
-          formatName(s.patient ?? null).replace(/,/g, ";"),
-          s.painScore,
-          s.itchingScore,
-          s.headacheScore,
-          s.fatigueScore,
-          s.dizzinessScore,
-          (s.otherEffect1Label || "").replace(/,/g, ";"),
-          s.otherEffect1Score ?? "",
-          (s.otherEffect2Label || "").replace(/,/g, ";"),
-          s.otherEffect2Score ?? "",
-          (s.otherEffect3Label || "").replace(/,/g, ";"),
-          s.otherEffect3Score ?? "",
-        ].join(",")
-      )
-      .join("\n");
-    const blob = new Blob([header + rows], { type: "text/csv" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "surveys.csv";
-    a.click();
-    URL.revokeObjectURL(url);
+  const exportCsv = async () => {
+    try { await downloadAdminExport("/api/admin/surveys", { patientId: patientFilter, start, end }, "csv"); }
+    catch (error) { setError((error as Error).message); }
   };
+
 
   return (
     <div className="admin-panel">
@@ -187,7 +148,7 @@ export default function AdminSurveysPage() {
           <tbody>
             {surveys.map((survey) => (
               <tr key={survey.id}>
-                <td>{formatDateTime(survey.createdAt)}</td>
+                <td>{formatStudyTime(survey.createdAt, timezone)}</td>
                 <td>{formatName(survey.patient ?? null)}</td>
                 <td>{survey.painScore}</td>
                 <td>{survey.itchingScore}</td>

@@ -1,10 +1,32 @@
 :root {
-  /* University of Arizona colors */
-  --ua-blue: #0c234b;
-  --ua-red: #ab0520;
-
-  --bg: #f5f5f5;
-  --primary: var(--ua-blue);
+  --brand-navy: #1E3A5F;
+  --brand-navy-light: #2C5282;
+  --brand-navy-dark: #1A365D;
+  --footer-bg: #0F2137;
+  --action: #0F766E;
+  --action-hover: #0D9488;
+  --ua-red: #AB0520;
+  --bg: #F8FAFE;
+  --tint-blue: #E8F4FD;
+  --tint-gray: #F0F4F8;
+  --border: #E2E8F0;
+  --text: #2D3748;
+  --text-muted: #4A5568;
+  --success: #38A169;
+  --success-bg: #F0FFF4;
+  --error: #E53E3E;
+  --error-bg: #FFF5F5;
+  /* AA text variants: status colors above are backgrounds/icons, not body text. */
+  --success-text: #276749;
+  --error-text: #9B2C2C;
+  --hero-gradient: linear-gradient(135deg, #1A365D 0%, #1E3A5F 40%, #2C5282 70%, #0F766E 100%);
+  --radius-card: 20px;
+  --radius-pill: 9999px;
+  --shadow-soft: 0 10px 25px rgba(15, 23, 42, 0.08);
+  --focus-outline: 3px solid #90CDF4;
+  /* Compatibility aliases until the Phase 4 redesign. */
+  --ua-blue: var(--brand-navy);
+  --primary: var(--brand-navy);
   --accent: var(--ua-red);
   --card-bg: #ffffff;
 }
@@ -13,8 +35,7 @@ html,
 body {
   padding: 0;
   margin: 0;
-  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
-    sans-serif;
+  font-family: var(--font-poppins), sans-serif;
   background: var(--bg);
 }
 
@@ -1458,4 +1479,21 @@ textarea:focus {
   margin-top: 0.5rem;
   font-size: 0.85rem;
   color: #b91c1c;
+}
+
+/* Phase 1 foundation; full component restyling follows in Phase 4. */
+html, body, button, input, select, textarea {
+  font-family: var(--font-poppins), sans-serif;
+}
+:focus-visible {
+  outline: var(--focus-outline) !important;
+  outline-offset: 3px;
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

@@ -1,3 +1,4 @@
+import { withAdmin } from "@/lib/admin-access";
 import { NextRequest, NextResponse } from "next/server";
 import { DocumentSourceType } from "@prisma/client";
 import { prisma } from "@/lib/db";
@@ -24,7 +25,7 @@ function normalizeTitle(input?: string | null, fallback?: string) {
   return "PDF document";
 }
 
-export async function POST(req: NextRequest) {
+async function handlePOST(req: NextRequest) {
   try {
     await ensureAdmin(req);
     const formData = await req.formData();
@@ -78,3 +79,5 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Unable to upload PDF source." }, { status: 500 });
   }
 }
+
+export const POST = withAdmin(["ADMIN"], "EDIT", handlePOST);

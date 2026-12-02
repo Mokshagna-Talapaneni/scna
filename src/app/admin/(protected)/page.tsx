@@ -1,3 +1,6 @@
+import { getStudyTimezone } from "@/lib/patientCode";
+import { formatStudyTime } from "@/lib/study-time";
+import { requireAdminPage } from "@/lib/admin-access";
 import Link from "next/link";
 import { prisma } from "@/lib/db";
 import { CodeStatus, PatientStatus } from "@prisma/client";
@@ -6,10 +9,6 @@ function formatName(firstName?: string | null, lastName?: string | null) {
   return [firstName, lastName].filter(Boolean).join(" ") || "Unnamed patient";
 }
 
-function formatDate(date?: Date | null) {
-  if (!date) return "—";
-  return date.toISOString().slice(0, 10);
-}
 
 function daysAgo(date?: Date | null) {
   if (!date) return Infinity;
@@ -19,13 +18,13 @@ function daysAgo(date?: Date | null) {
 }
 
 export default async function AdminDashboardPage() {
+  const timezone = await getStudyTimezone();
+  const actor = await requireAdminPage("/admin");
   const settings =
     (await prisma.studySettings.findFirst({
       orderBy: { createdAt: "desc" },
     })) ??
-    (await prisma.studySettings.create({
-      data: {},
-    }));
+    ({ lowCodeThreshold: 3, inactiveDaysThreshold: 7, chatQuotaExceededAt: null });
 
   const patients = await prisma.patient.findMany({
     select: {
@@ -76,18 +75,18 @@ export default async function AdminDashboardPage() {
             <h2>Activity</h2>
             <p>Surveys, chat logs, and recordings in one timeline.</p>
           </Link>
-          <Link className="admin-nav-card" href="/admin/contact">
+          {actor.role === "ADMIN" && <Link className="admin-nav-card" href="/admin/contact">
             <h2>Contact Settings</h2>
             <p>Set study team email and phone for emergency messages.</p>
-          </Link>
-          <Link className="admin-nav-card" href="/admin/knowledge">
+          </Link>}
+          {actor.role === "ADMIN" && <Link className="admin-nav-card" href="/admin/knowledge">
             <h2>Knowledge Sources</h2>
             <p>Manage study materials for the chatbot.</p>
-          </Link>
-          <Link className="admin-nav-card" href="/admin/admins">
+          </Link>}
+          {actor.role === "ADMIN" && <Link className="admin-nav-card" href="/admin/admins">
             <h2>Admin Accounts</h2>
             <p>Create or remove admin access.</p>
-          </Link>
+          </Link>}
         </div>
       </div>
 
@@ -116,7 +115,7 @@ export default async function AdminDashboardPage() {
                   <tr>
                     <td>Chat quota exceeded</td>
                     <td>—</td>
-                    <td>Last seen: {formatDate(quotaExceededAt)}</td>
+                    <td>Last seen: {formatStudyTime(quotaExceededAt, timezone)}</td>
                   </tr>
                 )}
                 {lowRemaining.map(({ patient, available }) => (
@@ -130,7 +129,7 @@ export default async function AdminDashboardPage() {
                   <tr key={`inactive-${p.id}`}>
                     <td>Inactive</td>
                     <td>{formatName(p.firstName, p.lastName)} ({p.patientId})</td>
-                    <td>Last login: {formatDate(p.lastLoginAt)}</td>
+                    <td>Last login: {formatStudyTime(p.lastLoginAt, timezone)}</td>
                   </tr>
                 ))}
               </tbody>

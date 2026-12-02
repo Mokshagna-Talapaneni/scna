@@ -1,3 +1,4 @@
+import { withAdmin, ALL_ADMIN_ROLES } from "@/lib/admin-access";
 import { NextRequest, NextResponse } from "next/server";
 import bcrypt from "bcryptjs";
 import { prisma } from "@/lib/db";
@@ -9,7 +10,7 @@ async function ensureAdmin(req: NextRequest) {
   if (!session) throw new Error("unauthorized");
 }
 
-export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+async function handlePOST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
     await ensureAdmin(req);
     const { id } = await params;
@@ -39,3 +40,5 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     return NextResponse.json({ error: "Unable to reset PIN." }, { status: 500 });
   }
 }
+
+export const POST = withAdmin(ALL_ADMIN_ROLES, "EDIT", handlePOST);

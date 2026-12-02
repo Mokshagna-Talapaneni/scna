@@ -1,5 +1,7 @@
 "use client";
 
+import { useAdminSession } from "@/components/AdminSessionContext";
+import { formatStudyTime } from "@/lib/study-time";
 import { type FormEvent, useEffect, useMemo, useState } from "react";
 import { ActivityType, PatientStatus } from "@prisma/client";
 
@@ -33,6 +35,7 @@ const Toast = ({ type, message }: { type: "success" | "error"; message: string }
 );
 
 export default function PatientsPage() {
+  const { timezone } = useAdminSession();
   const [patients, setPatients] = useState<PatientSummary[]>([]);
   const [loadingPatients, setLoadingPatients] = useState(false);
   const [patientsError, setPatientsError] = useState<string | null>(null);
@@ -321,7 +324,7 @@ export default function PatientsPage() {
               <tbody>
                 {filteredActivities.map((a) => (
                   <tr key={a.id}>
-                    <td>{a.createdAt?.slice(0, 10)}</td>
+                    <td>{formatStudyTime(a.createdAt, timezone)}</td>
                     <td>{a.type}</td>
                     <td>{a.note || "—"}</td>
                   </tr>

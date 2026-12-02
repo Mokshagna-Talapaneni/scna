@@ -1,86 +1,32 @@
+import { readJsonLimited } from "@/lib/request-body";
 import { NextRequest, NextResponse } from "next/server";
 import bcrypt from "bcryptjs";
 import { prisma } from "@/lib/db";
 import { setAdminSessionCookie } from "@/lib/auth";
+import { requireRole } from "@/lib/admin-access";
+import { sessionTimes } from "@/lib/session";
+import { allowLoginIp, allowLoginAccount, clearLoginLock, loginFailure } from "@/lib/login-security";
 
-type LoginBody = {
-  email?: string;
-  password?: string;
-  setup?: boolean;
-  name?: string;
-};
-
-async function ensureInitialAdmin() {
-  const count = await prisma.adminUser.count();
-  if (count > 0) return;
-  const email = process.env.INIT_ADMIN_EMAIL;
-  const password = process.env.INIT_ADMIN_PASSWORD;
-  if (!email || !password) return;
-  const passwordHash = await bcrypt.hash(password, 10);
-  await prisma.adminUser.create({
-    data: {
-      email: email.toLowerCase().trim(),
-      name: "Initial Admin",
-      passwordHash,
-    },
-  });
-}
-
+// Public credential exchange is the only admin endpoint without a session gate.
+// Initial accounts are provisioned explicitly; login never creates an account.
 export async function POST(req: NextRequest) {
-  await ensureInitialAdmin();
-  const body = (await req.json().catch(() => ({}))) as LoginBody;
-  const email = body.email?.trim().toLowerCase();
-  const password = body.password ?? "";
-  const setupRequested = Boolean(body.setup);
-
-  if (!process.env.AUTH_SECRET) {
-    return NextResponse.json(
-      { error: "Server is missing AUTH_SECRET. Please set it and redeploy." },
-      { status: 500 }
-    );
-  }
-
-  if (!email || !password) {
-    return NextResponse.json({ error: "Email and password are required." }, { status: 400 });
-  }
-
-  const adminCount = await prisma.adminUser.count();
-  if (adminCount === 0 && process.env.NODE_ENV !== "production" && setupRequested) {
-    const passwordHash = await bcrypt.hash(password, 10);
-    const admin = await prisma.adminUser.create({
-      data: {
-        email,
-        name: body.name ?? "Admin",
-        passwordHash,
-      },
+  try {
+    if (!await allowLoginIp(req, "admin")) return loginFailure();
+    const body = await readJsonLimited(req, 4096) as { email?: unknown; password?: unknown } | null;
+    const email = typeof body?.email === "string" ? body.email.trim().toLowerCase() : "";
+    const password = typeof body?.password === "string" ? body.password : "";
+    if (!email || email.length > 254 || !password || password.length > 72) return loginFailure();
+    if (!await allowLoginAccount("admin", email)) return loginFailure();
+    const admin = await prisma.adminUser.findUnique({ where: { email } });
+    // A dummy comparison avoids revealing whether the account exists by skipping bcrypt.
+    const valid = await bcrypt.compare(password, admin?.passwordHash ?? "$2b$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy");
+    if (!admin || !valid) return loginFailure();
+    const session = await requireRole(undefined, {
+      adminRecordId: admin.id, email: admin.email, role: admin.role, ...sessionTimes(),
     });
-    const res = NextResponse.json({ ok: true, created: true });
-    setAdminSessionCookie(res, {
-      adminRecordId: admin.id,
-      email: admin.email,
-      iat: Date.now(),
-    });
+    await clearLoginLock("admin", email);
+    const res = NextResponse.json({ ok: true }, { headers: { "Cache-Control": "no-store" } });
+    setAdminSessionCookie(res, session);
     return res;
-  }
-
-  const admin = await prisma.adminUser.findUnique({
-    where: { email },
-  });
-
-  if (!admin) {
-    return NextResponse.json({ error: "Invalid credentials." }, { status: 401 });
-  }
-
-  const ok = await bcrypt.compare(password, admin.passwordHash);
-  if (!ok) {
-    return NextResponse.json({ error: "Invalid credentials." }, { status: 401 });
-  }
-
-  const res = NextResponse.json({ ok: true });
-  setAdminSessionCookie(res, {
-    adminRecordId: admin.id,
-    email: admin.email,
-    iat: Date.now(),
-  });
-  return res;
+  } catch { return loginFailure(); }
 }

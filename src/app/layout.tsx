@@ -1,10 +1,13 @@
 // src/app/layout.tsx
+import { Poppins } from "next/font/google";
 import type { Metadata } from "next";
 import { ReactNode } from "react";
 import Image from "next/image";
 import ChatWidget from "../components/ChatWidget";
 import ResourceDock from "../components/ResourceDock";
 import "./globals.css";
+
+const poppins = Poppins({ subsets: ["latin"], weight: ["300", "400", "500", "600", "700", "800"], display: "swap", variable: "--font-poppins" });
 
 export const metadata: Metadata = {
   title: "Neuromodulation Treatment Assistant",
@@ -18,7 +21,7 @@ export default function RootLayout({
   children: ReactNode;
 }) {
   return (
-    <html lang="en">
+    <html lang="en" className={poppins.variable}>
       <body>
         <div className="app-root">
           <header className="app-header">

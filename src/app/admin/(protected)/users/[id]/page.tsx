@@ -1,10 +1,13 @@
+import { formatStudyTime, studyDateKey } from "@/lib/study-time";
+import { getStudyTimezone } from "@/lib/patientCode";
+import { requireAdminPage } from "@/lib/admin-access";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/db";
 import { ActivityType, CodeStatus } from "@prisma/client";
 
 type PageProps = {
-  params: { id: string } | Promise<{ id: string }>;
+  params: Promise<{ id: string }>;
 };
 
 function formatName(first?: string | null, last?: string | null) {
@@ -16,16 +19,15 @@ function formatDate(date?: Date | null) {
   return date.toISOString().slice(0, 10);
 }
 
-function buildCalendar(activities: { createdAt: Date; type: ActivityType }[], days = 30) {
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
+function buildCalendar(activities: { createdAt: Date; type: ActivityType }[], timezone: string, days = 30) {
+  const today = new Date(`${studyDateKey(new Date(), timezone)}T00:00:00Z`);
   const list: { date: Date; items: ActivityType[] }[] = [];
   for (let i = 0; i < days; i++) {
     const d = new Date(today);
-    d.setDate(today.getDate() - i);
+    d.setUTCDate(today.getUTCDate() - i);
     const key = d.toISOString().slice(0, 10);
     const items = activities
-      .filter((a) => a.createdAt.toISOString().slice(0, 10) === key)
+      .filter((a) => studyDateKey(a.createdAt, timezone) === key)
       .map((a) => a.type);
     list.push({ date: d, items });
   }
@@ -35,6 +37,7 @@ function buildCalendar(activities: { createdAt: Date; type: ActivityType }[], da
 export default async function PatientDetailPage({ params }: PageProps) {
   const resolved = await Promise.resolve(params);
   const id = resolved?.id;
+  await requireAdminPage(`/admin/users/${id}`);
   if (!id) {
     notFound();
   }
@@ -66,7 +69,8 @@ export default async function PatientDetailPage({ params }: PageProps) {
     total: patient.codes.length,
   };
 
-  const calendar = buildCalendar(patient.activities);
+  const timezone = await getStudyTimezone();
+  const calendar = buildCalendar(patient.activities, timezone);
 
   return (
     <div className="admin-panel">
@@ -81,7 +85,7 @@ export default async function PatientDetailPage({ params }: PageProps) {
         <div className="stacked-form">
           <div>Status: {patient.status}</div>
           <div>DOB: {formatDate(patient.dob)}</div>
-          <div>Last login: {formatDate(patient.lastLoginAt)}</div>
+          <div>Last login: {formatStudyTime(patient.lastLoginAt, timezone)}</div>
           <div>Codes: {counts.available} available / {counts.total} total</div>
         </div>
       </section>
@@ -117,7 +121,7 @@ export default async function PatientDetailPage({ params }: PageProps) {
               className={`calendar-cell ${day.items.length ? "calendar-cell-active" : ""}`}
               title={day.items.join(", ") || "No activity"}
             >
-              <div className="calendar-date">{day.date.getDate()}</div>
+              <div className="calendar-date">{day.date.getUTCDate()}</div>
               <div className="calendar-tags">
                 {day.items.map((t, i) => (
                   <span key={i} className="calendar-tag">{t}</span>

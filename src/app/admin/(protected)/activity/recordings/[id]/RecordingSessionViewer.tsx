@@ -1,5 +1,7 @@
 "use client";
 
+import { useAdminSession } from "@/components/AdminSessionContext";
+import { formatStudyTime } from "@/lib/study-time";
 import { useMemo, useState } from "react";
 
 type RecordingRow = {
@@ -8,12 +10,9 @@ type RecordingRow = {
   sessionStartedAt: string;
   durationSec: number | null;
   failureReason: string | null;
-  storageUrl: string | null;
+  storageKey: string | null;
 };
 
-function formatDateTime(value: string) {
-  return value.replace("T", " ").slice(0, 16);
-}
 
 function formatDuration(sec?: number | null) {
   if (typeof sec !== "number" || !Number.isFinite(sec)) return "—";
@@ -29,6 +28,7 @@ export default function RecordingSessionViewer({
   recordings: RecordingRow[];
   defaultRecordingId: string;
 }) {
+  const { timezone } = useAdminSession();
   const [selectedId, setSelectedId] = useState(defaultRecordingId);
 
   const selected = useMemo(
@@ -50,7 +50,7 @@ export default function RecordingSessionViewer({
             <select className="form-input" value={selectedId} onChange={(e) => setSelectedId(e.target.value)}>
               {recordings.map((rec, idx) => (
                 <option key={rec.id} value={rec.id}>
-                  #{idx + 1} · {formatDateTime(rec.sessionStartedAt)} · {rec.status}
+                  #{idx + 1} · {formatStudyTime(rec.sessionStartedAt, timezone)} · {rec.status}
                 </option>
               ))}
             </select>
@@ -69,7 +69,7 @@ export default function RecordingSessionViewer({
             </thead>
             <tbody>
               <tr>
-                <td>{formatDateTime(selected.sessionStartedAt)}</td>
+                <td>{formatStudyTime(selected.sessionStartedAt, timezone)}</td>
                 <td>{formatDuration(selected.durationSec)}</td>
                 <td>{selected.status}</td>
                 <td>{selected.failureReason || "—"}</td>
@@ -81,7 +81,7 @@ export default function RecordingSessionViewer({
 
       <div className="admin-panel">
         <h2 className="section-title">Playback</h2>
-        {!selected.storageUrl ? (
+        {!selected.storageKey ? (
           <p className="page-subtitle">Recording is not available.</p>
         ) : (
           <div className="recording-player">

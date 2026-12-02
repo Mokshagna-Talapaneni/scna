@@ -1,3 +1,4 @@
+import { withAdmin, ALL_ADMIN_ROLES } from "@/lib/admin-access";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { getAdminSessionFromCookies, getAdminSessionFromRequestHeaders } from "@/lib/auth";
@@ -8,7 +9,7 @@ async function ensureAdmin(req: NextRequest) {
   if (!session) throw new Error("unauthorized");
 }
 
-export async function GET(req: NextRequest) {
+async function handleGET(req: NextRequest) {
   try {
     await ensureAdmin(req);
     const { searchParams } = new URL(req.url);
@@ -105,7 +106,7 @@ export async function GET(req: NextRequest) {
   }
 }
 
-export async function POST(req: NextRequest) {
+async function handlePOST(req: NextRequest) {
   try {
     await ensureAdmin(req);
     const body = await req.json().catch(() => ({}));
@@ -168,3 +169,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Unable to add codes." }, { status: 500 });
   }
 }
+
+export const GET = withAdmin(ALL_ADMIN_ROLES, "VIEW", handleGET);
+
+export const POST = withAdmin(ALL_ADMIN_ROLES, "EDIT", handlePOST);

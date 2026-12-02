@@ -1,3 +1,4 @@
+import { requireAdminPage } from "@/lib/admin-access";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/db";
@@ -12,11 +13,12 @@ function formatDate(value?: Date | null) {
   return value.toISOString().slice(0, 10);
 }
 
-type ParamsMaybePromise = { params: { id: string } } | { params: Promise<{ id: string }> };
+type ParamsMaybePromise = { params: Promise<{ id: string }> };
 
 export default async function RecordingSessionPage(ctx: ParamsMaybePromise) {
   const params = await Promise.resolve(ctx.params);
   const id = (params as { id?: string })?.id;
+  await requireAdminPage(`/admin/activity/recordings/${id}`);
   if (!id) {
     notFound();
   }
@@ -34,7 +36,7 @@ export default async function RecordingSessionPage(ctx: ParamsMaybePromise) {
           sessionStartedAt: true,
           durationSec: true,
           failureReason: true,
-          storageUrl: true,
+          storageKey: true,
         },
       },
     },

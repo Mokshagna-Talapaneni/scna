@@ -1,3 +1,4 @@
+import { withAdmin } from "@/lib/admin-access";
 import { NextRequest, NextResponse } from "next/server";
 import { getAdminSessionFromCookies, getAdminSessionFromRequestHeaders } from "@/lib/auth";
 import { indexDocuments } from "@/lib/rag";
@@ -10,7 +11,7 @@ async function ensureAdmin(req: NextRequest) {
   }
 }
 
-export async function POST(req: NextRequest) {
+async function handlePOST(req: NextRequest) {
   try {
     await ensureAdmin(req);
     const body = await req.json().catch(() => ({}));
@@ -32,3 +33,5 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: friendly }, { status: 500 });
   }
 }
+
+export const POST = withAdmin(["ADMIN"], "EDIT", handlePOST);
