@@ -1,197 +1,57 @@
-import {
-  ActivityType,
-  AssignmentMode,
-  CodeAssignment,
-  CodeAssignmentStatus,
-  CodeStatus,
-  StimulationCode,
-  type Prisma,
-} from "@prisma/client";
+import { randomInt } from "crypto";
+import { AssignmentMode, CodeAssignment, StimulationCode, type Prisma } from "@prisma/client";
 import { prisma } from "./db";
-
-const DEFAULT_TZ = "America/Phoenix";
-
-function startOfTodayInTimeZone(timezone: string) {
-  const now = new Date();
-  const localeDate = new Date(now.toLocaleString("en-US", { timeZone: timezone }));
-  localeDate.setHours(0, 0, 0, 0);
-  return new Date(Date.UTC(localeDate.getFullYear(), localeDate.getMonth(), localeDate.getDate()));
-}
-
+import { studyDateKey } from "./study-time";
 export type TodayAssignment = CodeAssignment & { code: StimulationCode };
-
 export async function getStudyTimezone() {
-  const settings = await prisma.studySettings.findFirst({
-    orderBy: { createdAt: "desc" },
-    select: { timezone: true },
-  });
-  return settings?.timezone || DEFAULT_TZ;
+  const settings = await prisma.studySettings.findFirst({ orderBy: { createdAt: "desc" }, select: { timezone: true } });
+  return settings?.timezone || "America/Phoenix";
 }
-
+export function studyDay(timezone: string, now = new Date()) {
+  return new Date(`${studyDateKey(now, timezone)}T00:00:00Z`);
+}
+export async function lockPatient(tx: Prisma.TransactionClient, patientId: string) {
+  // Every assignment, consent, step and completion mutation takes this transaction lock.
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${patientId}, 0))`;
+}
 export async function getTodayAssignmentForPatient(patientId: string) {
-  const timezone = await getStudyTimezone();
-  const today = startOfTodayInTimeZone(timezone);
-  return prisma.codeAssignment.findFirst({
-    where: { patientId, assignedFor: today },
-    include: { code: true },
-  });
+  return prisma.codeAssignment.findFirst({ where: { patientId, assignedFor: studyDay(await getStudyTimezone()) }, include: { code: true } });
 }
-
-async function pickAvailableCodeForPatient(
-  patientId: string,
-  mode: AssignmentMode,
-  tx: Prisma.TransactionClient | typeof prisma = prisma
-) {
-  const available = await tx.stimulationCode.findMany({
-    where: { status: CodeStatus.AVAILABLE, patientId },
-    orderBy:
-      mode === AssignmentMode.SEQUENTIAL
-        ? [
-            { sequenceOrder: "asc" as const },
-            { createdAt: "asc" as const },
-          ]
-        : undefined,
-  });
-
-  if (available.length === 0) return null;
-  if (mode === AssignmentMode.RANDOM) {
-    const idx = Math.floor(Math.random() * available.length);
-    return available[idx];
-  }
-  return available[0];
+async function pickCode(tx: Prisma.TransactionClient, patientId: string, mode: AssignmentMode) {
+  const codes = await tx.stimulationCode.findMany({ where: { patientId, status: "AVAILABLE" }, orderBy: [{ sequenceOrder: "asc" }, { createdAt: "asc" }, { id: "asc" }] });
+  return codes.length ? codes[mode === "RANDOM" ? randomInt(codes.length) : 0] : null;
 }
-
 export async function ensureTodayCodeForPatient(patientId: string): Promise<TodayAssignment | null> {
-  const timezone = await getStudyTimezone();
-  const today = startOfTodayInTimeZone(timezone);
-
+  const day = studyDay(await getStudyTimezone());
   return prisma.$transaction(async (tx) => {
-    const existing = await tx.codeAssignment.findFirst({
-      where: { patientId, assignedFor: today },
-      include: { code: true },
-    });
+    await lockPatient(tx, patientId);
+    const existing = await tx.codeAssignment.findFirst({ where: { patientId, assignedFor: day }, include: { code: true } });
     if (existing) return existing;
-
-    const settings = await tx.studySettings.findFirst({
-      orderBy: { createdAt: "desc" },
-    });
-    const mode = settings?.assignmentMode ?? AssignmentMode.SEQUENTIAL;
-
-    const chosenCode = await pickAvailableCodeForPatient(patientId, mode, tx);
-    if (!chosenCode) {
-      return null;
-    }
-
-    const assignment = await tx.codeAssignment.create({
-      data: {
-        patientId,
-        codeId: chosenCode.id,
-        assignedFor: today,
-        status: CodeAssignmentStatus.ACTIVE,
-        modeUsed: mode,
-      },
-      include: { code: true },
-    });
-
-    await tx.stimulationCode.update({
-      where: { id: chosenCode.id },
-      data: { status: CodeStatus.ASSIGNED },
-    });
-
-    await tx.patientActivity.create({
-      data: {
-        patientId,
-        type: ActivityType.CODE_ASSIGNED,
-        note: `Assigned code ${chosenCode.code}`,
-      },
-    });
-
+    const mode = (await tx.studySettings.findFirst({ orderBy: { createdAt: "desc" } }))?.assignmentMode ?? "SEQUENTIAL";
+    const code = await pickCode(tx, patientId, mode);
+    if (!code) return null;
+    const claimed = await tx.stimulationCode.updateMany({ where: { id: code.id, status: "AVAILABLE" }, data: { status: "ASSIGNED" } });
+    if (claimed.count !== 1) throw new Error("Code changed. Please retry.");
+    const assignment = await tx.codeAssignment.create({ data: { patientId, codeId: code.id, assignedFor: day, modeUsed: mode }, include: { code: true } });
+    await tx.patientActivity.create({ data: { patientId, type: "CODE_ASSIGNED", note: `Assigned code ${code.code}` } });
     return assignment;
   });
 }
-
-export async function refreshTodayCodeForPatient(patientId: string): Promise<TodayAssignment | null> {
-  const timezone = await getStudyTimezone();
-  const today = startOfTodayInTimeZone(timezone);
-
+export async function refreshTodayCodeForPatient(patientId: string, expectedAssignmentId: string, expectedCodeId: string): Promise<TodayAssignment | null> {
   return prisma.$transaction(async (tx) => {
-    const existing = await tx.codeAssignment.findFirst({
-      where: { patientId, assignedFor: today },
-      include: { code: true },
-    });
-    if (!existing) return null;
-
-    const settings = await tx.studySettings.findFirst({
-      orderBy: { createdAt: "desc" },
-    });
-    const mode = settings?.assignmentMode ?? AssignmentMode.SEQUENTIAL;
-
-    const newCode = await pickAvailableCodeForPatient(patientId, mode, tx);
-    if (!newCode) return null;
-
-    await tx.stimulationCode.update({
-      where: { id: existing.codeId },
-      data: { status: CodeStatus.USED },
-    });
-
-    const updated = await tx.codeAssignment.update({
-      where: { id: existing.id },
-      data: {
-        codeId: newCode.id,
-        assignedAt: new Date(),
-        status: CodeAssignmentStatus.ACTIVE,
-        modeUsed: mode,
-      },
-      include: { code: true },
-    });
-
-    await tx.stimulationCode.update({
-      where: { id: newCode.id },
-      data: { status: CodeStatus.ASSIGNED },
-    });
-
-    await tx.patientActivity.create({
-      data: {
-        patientId,
-        type: ActivityType.CODE_ASSIGNED,
-        note: `Refreshed code to ${newCode.code}`,
-      },
-    });
-
+    await lockPatient(tx, patientId);
+    const existing = await tx.codeAssignment.findFirst({ where: { id: expectedAssignmentId, patientId }, include: { code: true } });
+    if (!existing || existing.status !== "ACTIVE" || existing.sessionCompletedAt || existing.stimulationStartedAt) return null;
+    // Simultaneous refreshes with the same old code return the already-refreshed assignment.
+    if (existing.codeId !== expectedCodeId) return existing;
+    const mode = (await tx.studySettings.findFirst({ orderBy: { createdAt: "desc" } }))?.assignmentMode ?? "SEQUENTIAL";
+    const code = await pickCode(tx, patientId, mode);
+    if (!code) return null;
+    const claimed = await tx.stimulationCode.updateMany({ where: { id: code.id, status: "AVAILABLE" }, data: { status: "ASSIGNED" } });
+    if (claimed.count !== 1) throw new Error("Code changed. Please retry.");
+    await tx.stimulationCode.update({ where: { id: existing.codeId }, data: { status: "USED" } });
+    const updated = await tx.codeAssignment.update({ where: { id: existing.id }, data: { codeId: code.id, modeUsed: mode }, include: { code: true } });
+    await tx.patientActivity.create({ data: { patientId, type: "CODE_ASSIGNED", note: `Refreshed code to ${code.code}` } });
     return updated;
-  });
-}
-
-export async function completeTodayCodeForPatient(patientId: string) {
-  const timezone = await getStudyTimezone();
-  const today = startOfTodayInTimeZone(timezone);
-
-  return prisma.$transaction(async (tx) => {
-    const assignment = await tx.codeAssignment.findFirst({
-      where: { patientId, assignedFor: today },
-      include: { code: true },
-    });
-
-    if (!assignment) return null;
-
-    await tx.codeAssignment.update({
-      where: { id: assignment.id },
-      data: { status: CodeAssignmentStatus.REDEEMED, redeemedAt: new Date() },
-    });
-
-    await tx.stimulationCode.update({
-      where: { id: assignment.codeId },
-      data: { status: CodeStatus.USED },
-    });
-
-    await tx.patientActivity.create({
-      data: {
-        patientId,
-        type: ActivityType.SESSION_COMPLETE,
-        note: `Completed session with code ${assignment.code.code}`,
-      },
-    });
-
-    return assignment;
   });
 }

@@ -4,30 +4,23 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { useRequirePatientSession } from "@/hooks/useRequirePatientSession";
 
-const CONSENT_TEXT = `
-Please read the following information carefully.
-
-This website will guide you through a neuromodulation treatment. The instructions
-are designed to help you follow your clinician's recommendations safely.
-
-This site does not provide medical diagnosis or replace your healthcare provider.
-If you feel unwell, unsafe, or unsure at any point, stop the treatment and contact
-your clinician or emergency services immediately.
-
-By checking the box below, you confirm that:
-- You understand that this is an instructional tool only.
-- You will follow any safety guidance given by your clinician.
-- You will stop and seek help if you feel unwell or unsure.
-`;
+import { CONSENT_TEXT } from "@/lib/consent";
 
 export default function ConsentPage() {
   const router = useRouter();
   const [accepted, setAccepted] = useState(false);
   useRequirePatientSession();
 
-  const handleContinue = () => {
-    // TODO: save consent to backend if needed
-    router.push("/video-recording-start");
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const handleContinue = async () => {
+setSaving(true); setError(null);
+    try {
+      const response = await fetch("/api/patient/consent", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ kind: "STUDY", choice: accepted }) });
+      if (!response.ok) throw new Error((await response.json()).error || "Unable to save consent.");
+      router.replace("/video-recording-start");
+    } catch (error) { setError((error as Error).message); }
+    finally { setSaving(false); }
   };
 
   return (
@@ -61,10 +54,11 @@ export default function ConsentPage() {
         </label>
       </div>
 
+      {error && <p role="alert">{error}</p>}
       <div className="button-row">
         <button
           className="btn btn-primary"
-          disabled={!accepted}
+          disabled={!accepted || saving}
           onClick={handleContinue}
         >
           I Agree and Continue

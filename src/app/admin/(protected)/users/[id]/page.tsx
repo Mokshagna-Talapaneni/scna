@@ -45,7 +45,7 @@ export default async function PatientDetailPage({ params }: PageProps) {
     where: { id },
     include: {
       codes: { select: { status: true } },
-      codeAssignments: { select: { assignedFor: true, code: { select: { code: true } } }, orderBy: { assignedFor: "desc" }, take: 20 },
+      codeAssignments: { select: { sessionStartedAt: true, stimulationStartedAt: true, sessionCompletedAt: true, assignedFor: true, code: { select: { code: true } } }, orderBy: { assignedFor: "desc" }, take: 20 },
       activities: { select: { createdAt: true, type: true }, orderBy: { createdAt: "desc" }, take: 200 },
     },
   });
@@ -96,14 +96,14 @@ export default async function PatientDetailPage({ params }: PageProps) {
           <table className="simple-table">
             <thead>
               <tr>
-                <th>Date</th>
+                <th>Session started</th><th>Stimulation started</th><th>Completed</th>
                 <th>Code</th>
               </tr>
             </thead>
             <tbody>
               {patient.codeAssignments.map((a, idx) => (
                 <tr key={idx}>
-                  <td>{formatDate(a.assignedFor)}</td>
+                  <td>{formatStudyTime(a.sessionStartedAt, timezone)}</td><td>{formatStudyTime(a.stimulationStartedAt, timezone)}</td><td>{formatStudyTime(a.sessionCompletedAt, timezone)}</td>
                   <td>{a.code.code}</td>
                 </tr>
               ))}

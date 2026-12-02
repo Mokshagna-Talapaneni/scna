@@ -98,15 +98,7 @@ export async function POST(req: NextRequest) {
 
   const assignment = await ensureTodayCodeForPatient(patient.id);
 
-  if (assignment) {
-    await prisma.patientActivity.create({
-      data: {
-        patientId: patient.id,
-        type: ActivityType.CODE_ASSIGNED,
-        note: `Assigned code ${assignment.code.code} for today`,
-      },
-    });
-  }
+  if (!assignment || assignment.status !== "ACTIVE" || assignment.sessionCompletedAt) return loginFailure();
 
   const res = NextResponse.json({
     patientId: patient.patientId,
@@ -118,6 +110,7 @@ export async function POST(req: NextRequest) {
 
   setPatientSessionCookie(res, {
     patientRecordId: patient.id,
+    codeAssignmentId: assignment.id,
     patientId: patient.patientId,
     ...sessionTimes(),
   });

@@ -36,6 +36,9 @@ enum ActivityType {
   LOGIN
   CODE_ASSIGNED
   SESSION_COMPLETE
+  RECORDING_FAILED
+  CONSENT_GIVEN
+  ALERT_SENT
 }
 
 enum ChatRole {
@@ -61,7 +64,13 @@ enum VideoRecordingStatus {
   PERMISSION_DENIED
 }
 
+enum ConsentKind {
+  STUDY
+  VIDEO
+}
+
 model Patient {
+  consents         ConsentRecord[]
   id               String             @id @default(cuid())
   patientId        String             @unique
   firstName        String?
@@ -109,6 +118,10 @@ model StimulationCode {
 }
 
 model CodeAssignment {
+  sessionStartedAt     DateTime?
+  stimulationStartedAt DateTime?
+  sessionCompletedAt   DateTime?
+  consents             ConsentRecord[]
   id           String                @id @default(cuid())
   patientId    String
   codeId       String
@@ -132,7 +145,6 @@ model ContactSettings {
   id             String          @id @default(cuid())
   studyEmail     String
   studyPhone     String
-  assignmentMode AssignmentMode  @default(SEQUENTIAL)
   createdAt      DateTime        @default(now())
   updatedAt      DateTime        @updatedAt
 }
@@ -143,6 +155,8 @@ model ContactMessage {
   message        String
   deliveredEmail Boolean  @default(false)
   deliveredSms   Boolean  @default(false)
+  emailError     String?
+  smsError       String?
   createdAt      DateTime @default(now())
   studyEmail     String?
   studyPhone     String?
@@ -295,4 +309,19 @@ model LoginThrottle {
   lockedUntil DateTime?
 
   @@index([lockedUntil])
+}
+
+model ConsentRecord {
+  id               String @id @default(cuid())
+  patientId        String
+  codeAssignmentId String
+  kind             ConsentKind
+  version          String
+  choice           Boolean
+  createdAt        DateTime @default(now())
+  patient          Patient @relation(fields: [patientId], references: [id])
+  codeAssignment   CodeAssignment @relation(fields: [codeAssignmentId], references: [id])
+
+  @@unique([codeAssignmentId, kind])
+  @@index([patientId, createdAt])
 }

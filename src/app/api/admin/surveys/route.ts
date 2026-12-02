@@ -33,6 +33,7 @@ async function handleGET(req: NextRequest) {
       take: limit,
       select: {
         id: true,
+        codeAssignment: { select: { sessionStartedAt: true, stimulationStartedAt: true, sessionCompletedAt: true } },
         createdAt: true,
         painScore: true,
         itchingScore: true,

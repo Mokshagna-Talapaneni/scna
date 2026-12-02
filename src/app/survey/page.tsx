@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import { useForm, Controller } from "react-hook-form";
 import { useRequirePatientSession } from "@/hooks/useRequirePatientSession";
 import { useRouter } from "next/navigation";
@@ -27,36 +28,21 @@ const SIDE_EFFECTS: { name: keyof SurveyFormValues; label: string }[] = [
 
 export default function SurveyPage() {
   const router = useRouter();
-  const { handleSubmit, control, register } = useForm<SurveyFormValues>({
-    defaultValues: {
-      painScore: "",
-      itchingScore: "0",
-      headacheScore: "0",
-      fatigueScore: "0",
-      dizzinessScore: "0",
-      otherEffect1Label: "",
-      otherEffect1Score: "0",
-      otherEffect2Label: "",
-      otherEffect2Score: "0",
-      otherEffect3Label: "",
-      otherEffect3Score: "0",
-    },
-  });
+  const { handleSubmit, control, register } = useForm<SurveyFormValues>();
   useRequirePatientSession();
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
 
   const onSubmit = async (data: SurveyFormValues) => {
+    setSaving(true); setError(null);
     try {
-      await fetch("/api/patient/survey", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(data),
-      });
-    } catch (err) {
-      console.error("Failed to log survey", err);
-    } finally {
-      alert("Thank you for completing the survey.");
-      router.push("/exit");
-    }
+      const response = await fetch("/api/patient/survey", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Unable to submit. Please try again.");
+      router.replace("/exit");
+    } catch (error) { setError((error as Error).message); }
+    finally { setSaving(false); }
+
   };
 
   return (
@@ -80,7 +66,6 @@ export default function SurveyPage() {
             min={0}
             max={100}
             step={1}
-            placeholder="0-100"
             {...register("painScore", { required: true })}
           />
         </div>
@@ -203,9 +188,10 @@ export default function SurveyPage() {
           />
         </div>
 
+        {error && <p role="alert" className="form-error">{error}</p>}
         <div className="button-row">
-          <button type="submit" className="btn btn-primary">
-            Submit Survey
+          <button type="submit" className="btn btn-primary" disabled={saving}>
+            {saving ? "Saving…" : error ? "Retry submission" : "Submit Survey"}
           </button>
         </div>
       </form>

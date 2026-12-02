@@ -9,6 +9,7 @@ type ServerStatus = "PENDING" | "FAILED" | "PERMISSION_DENIED";
 type Props = {
   active: boolean;
   preview?: boolean;
+  onFinished?: () => void;
 };
 
 const MAX_RECORDING_BYTES = 300 * 1024 * 1024;
@@ -24,7 +25,9 @@ async function sendRecording(status: ServerStatus, payload: {
   } catch { return null; }
 }
 
-export default function RecordingWidget({ active, preview = false }: Props) {
+export default function RecordingWidget({ active, preview = false, onFinished }: Props) {
+  const finishedCallback = useRef(onFinished);
+  useEffect(() => { finishedCallback.current = onFinished; }, [onFinished]);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
@@ -184,7 +187,7 @@ export default function RecordingWidget({ active, preview = false }: Props) {
       recorder.onstop = () => {
         cleanupStream();
         const endTime = new Date();
-        uploadBlob(chunksRef.current, startedAt, endTime);
+        void uploadBlob(chunksRef.current, startedAt, endTime).finally(() => finishedCallback.current?.());
       };
       recorder.start(1000);
       setStatus("recording");
@@ -209,6 +212,7 @@ export default function RecordingWidget({ active, preview = false }: Props) {
     if (active && status === "idle") {
       void startRecording();
     }
+    if (!active && ["complete", "error", "permission_denied"].includes(status)) finishedCallback.current?.();
     if (!active && (status === "recording" || status === "starting")) {
       stopRecording();
     }

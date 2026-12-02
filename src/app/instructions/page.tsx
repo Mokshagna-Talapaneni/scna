@@ -131,7 +131,7 @@ export default function InstructionsPage() {
     code: string | null;
     status: "loading" | "assigned" | "not_assigned" | "no_code_available" | "unauthenticated" | "error";
     message?: string;
-    assignedFor?: string | null;
+    codeId?: string;
   }>({
     code: null,
     status: "loading",
@@ -143,11 +143,11 @@ export default function InstructionsPage() {
   const [contactLoading, setContactLoading] = useState(false);
   const [contactError, setContactError] = useState<string | null>(null);
   const [recordingLatched, setRecordingLatched] = useState(true);
-  const [recordingAllowed, setRecordingAllowed] = useState(() => {
-    if (typeof window === "undefined") return true;
-    return window.localStorage.getItem("videoRecordingConsent") !== "no";
-  });
-  useRequirePatientSession();
+  const [recordingAllowed, setRecordingAllowed] = useState(false);
+  const [finishing, setFinishing] = useState(false);
+  const [stepError, setStepError] = useState<string | null>(null);
+  const [savingStep, setSavingStep] = useState(false);
+  const checking = useRequirePatientSession();
 
   const step = STEPS[currentStep];
   const isFirst = currentStep === 0;
@@ -155,28 +155,26 @@ export default function InstructionsPage() {
   const isTodayCodeStep = currentStep === 8; // zero-based index for step 9
   const isRecordingActive = recordingLatched && recordingAllowed;
 
-  const goNext = () => {
-    if (!isLast) {
-      setCurrentStep((prev) => prev + 1);
-    } else {
-      setRecordingLatched(false);
-      setTimeout(() => {
-        router.push("/survey");
-      }, 100);
+  const enterStep = async (index: number) => {
+    if (index === START_STIM_INDEX) {
+      setSavingStep(true); setStepError(null);
+      try {
+        const response = await fetch("/api/patient/session", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ event: "STIMULATION" }) });
+        if (!response.ok) throw new Error((await response.json()).error || "Unable to save session progress.");
+      } catch (error) { setStepError((error as Error).message); return; }
+      finally { setSavingStep(false); }
     }
+    setCurrentStep(index);
   };
-
+  const goNext = async () => {
+    if (checking || savingStep || finishing) return;
+    if (!isLast) await enterStep(currentStep + 1);
+    else if (!recordingAllowed) router.replace("/survey");
+    else { setFinishing(true); setRecordingLatched(false); }
+  };
   useEffect(() => {
-    if (typeof window !== "undefined") {
-      setRecordingAllowed(window.localStorage.getItem("videoRecordingConsent") !== "no");
-    }
+    fetch("/api/patient/session", { cache: "no-store" }).then((response) => response.json()).then((session) => setRecordingAllowed(session.videoConsent === true)).catch(() => setRecordingAllowed(false));
   }, []);
-
-  useEffect(() => {
-    if (!recordingAllowed && recordingLatched) {
-      setRecordingLatched(false);
-    }
-  }, [recordingAllowed, recordingLatched]);
 
   const goBack = () => {
     if (!isFirst) {
@@ -185,7 +183,7 @@ export default function InstructionsPage() {
   };
 
   const skipToStartStimulation = () => {
-    setCurrentStep(START_STIM_INDEX);
+    void enterStep(START_STIM_INDEX);
   };
 
   const contactTeam = () => {
@@ -212,7 +210,7 @@ export default function InstructionsPage() {
         throw new Error(json?.error || "Unable to send message.");
       }
       setShowContactModal(false);
-      alert("Your message was sent to the study team.");
+      alert(`Email: ${json.email}. SMS: ${json.sms}.`);
     } catch (err) {
       setContactError((err as Error).message);
     } finally {
@@ -225,7 +223,7 @@ export default function InstructionsPage() {
     const method = refresh ? "PATCH" : assignIfMissing ? "POST" : "GET";
     setIsRequestingCode(assignIfMissing || refresh);
     try {
-      const res = await fetch("/api/patient/code", { method });
+      const res = await fetch("/api/patient/code", { method, ...(refresh ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ codeId: codeStatus.codeId }) } : {}) });
       const json = await res.json().catch(() => ({}));
 
       if (res.status === 401) {
@@ -243,7 +241,7 @@ export default function InstructionsPage() {
 
       setCodeStatus({
         code: json.code ?? null,
-        assignedFor: json.assignedFor ?? null,
+        codeId: json.codeId,
         status: json.status ?? "assigned",
         message:
           json.status === "assigned"
@@ -265,6 +263,8 @@ export default function InstructionsPage() {
 
   useEffect(() => {
     fetchTodayCode();
+    // Initial load; refresh requests explicitly pass the latest displayed code ID.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const renderTodayCodePanel = () => {
@@ -315,7 +315,7 @@ export default function InstructionsPage() {
     <div className="instructions-root">
       <div className="instructions-shell">
         <aside className="instructions-island">
-          <RecordingWidget active={isRecordingActive} preview={recordingAllowed} />
+          <RecordingWidget active={isRecordingActive && !checking} preview={recordingAllowed && !checking} onFinished={() => { if (finishing) router.replace("/survey"); }} />
         </aside>
 
         <div className="instructions-panel">
@@ -340,6 +340,8 @@ export default function InstructionsPage() {
 
           <div className="instructions-header">
             <h1 className="page-title">tDCS Instructions</h1>
+            {stepError && <p role="alert">⚠ {stepError} <button onClick={() => enterStep(START_STIM_INDEX)}>Retry</button></p>}
+            {finishing && <p role="status">Finishing the recording before opening the survey…</p>}
             <p className="step-header">
               Step {currentStep + 1} of {STEPS.length}
             </p>
@@ -389,6 +391,7 @@ export default function InstructionsPage() {
             <button
               type="button"
               className="btn btn-primary"
+              disabled={checking || savingStep || finishing}
               onClick={goNext}
             >
               {isLast ? "Go to Survey" : "Next"}

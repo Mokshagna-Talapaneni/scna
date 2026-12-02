@@ -25,6 +25,9 @@ type SessionRow = {
   id: string;
   assignedFor: string;
   assignedAt: string;
+  sessionStartedAt: string | null;
+  stimulationStartedAt: string | null;
+  sessionCompletedAt: string | null;
   status: string;
   code: string;
   patient: { id: string; patientId: string; firstName: string | null; lastName: string | null };
@@ -153,7 +156,7 @@ const exportSurvey = async (session: SessionRow) => {
   const rows = useMemo(() => {
     return sessions.map((session) => ({
       id: session.id,
-      time: formatStudyTime(session.assignedAt, timezone),
+      time: formatStudyTime(session.sessionStartedAt, timezone),
       patient: formatName(session.patient),
       code: session.code,
       survey: summarizeSurvey(session.survey),
@@ -242,7 +245,7 @@ const exportSurvey = async (session: SessionRow) => {
         <table className="simple-table">
           <thead>
             <tr>
-              <th>Code assigned at</th>
+              <th>Session started</th><th>Stimulation started</th><th>Completed</th>
               <th>Patient</th>
               <th>Code</th>
               {mode === "overview" && (
@@ -280,7 +283,7 @@ const exportSurvey = async (session: SessionRow) => {
           <tbody>
             {rows.map((row) => (
               <tr key={row.id}>
-                <td>{row.time}</td>
+                <td>{row.time}</td><td>{formatStudyTime(row.session.stimulationStartedAt, timezone)}</td><td>{formatStudyTime(row.session.sessionCompletedAt, timezone)}</td>
                 <td>{row.patient}</td>
                 <td>{row.code}</td>
                 {mode === "overview" && (

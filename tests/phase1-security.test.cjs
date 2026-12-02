@@ -10,7 +10,9 @@ const { load } = require("./load-ts.cjs");
 process.env.AUTH_SECRET = "fake-test-secret-not-for-deployment";
 const now = () => Math.floor(Date.now() / 1000);
 const admin = (role = "ADMIN") => ({ adminRecordId: "fake-admin", email: "admin@example.test", role, iat: now() - 1, exp: now() + 3600 });
-const patient = () => ({ patientRecordId: "fake-patient-record", patientId: "FAKE-001", iat: now() - 1, exp: now() + 3600 });
+const patient = () => ({ patientRecordId: "fake-patient-record", patientId: "FAKE-001", codeAssignmentId: "fake-assignment", iat: now() - 1, exp: now() + 3600 });
+const activeContext = { session: patient(), assignment: { id: "fake-assignment", consents: [{ kind: "VIDEO", choice: true }] } };
+const accessMock = { requirePatient: async () => activeContext, patientError: () => Response.json({ error: "Unauthorized" }, { status: 401 }) };
 const auth = load("src/lib/auth.ts");
 const edge = load("src/lib/auth-edge.ts");
 const signed = (payload) => {
@@ -135,13 +137,14 @@ test("bounded JSON reader rejects oversized chunked bodies", async () => {
   await assert.rejects(readJsonLimited(new Request("https://example.test", { method: "POST", body: JSON.stringify({ data: "x".repeat(100) }) }), 20));
 });
 test("anonymous RAG cannot use a supplied patient ID", async () => {
-  const route = load("src/app/api/chat/rag/route.ts", { "src/lib/auth.ts": { getPatientSessionFromCookies: () => null }, "src/lib/db.ts": { prisma: {} }, "src/lib/rag.ts": {}, "src/lib/patientCode.ts": {} });
+  const route = load("src/app/api/chat/rag/route.ts", { "src/lib/patient-access.ts": { ...accessMock, requirePatient: async () => { throw new Error("unauthorized"); } }, "src/lib/auth.ts": { getPatientSessionFromCookies: () => null }, "src/lib/db.ts": { prisma: {} }, "src/lib/rag.ts": {}, "src/lib/patientCode.ts": {} });
   const res = await route.POST(request("/api/chat/rag", "POST", { patientContext: { patientId: "FAKE-001" }, messages: [{ role: "user", content: "Hello" }] }));
   assert.equal(res.status, 401);
   assert.equal(fs.existsSync("src/app/api/chat/route.ts"), false);
 });
 test("RAG rejects overlong and malformed messages before retrieval", async () => {
   const route = load("src/app/api/chat/rag/route.ts", {
+    "src/lib/patient-access.ts": accessMock,
     "src/lib/auth.ts": { getPatientSessionFromCookies: patient },
     "src/lib/db.ts": { prisma: { patient: { findUnique: async () => ({ status: "ACTIVE" }) } } },
     "src/lib/rag.ts": {}, "src/lib/patientCode.ts": {},
@@ -152,6 +155,7 @@ test("RAG rejects overlong and malformed messages before retrieval", async () =>
 });
 test("recording metadata cannot claim UPLOADED or provide storage locations", async () => {
   const route = load("src/app/api/patient/recordings/route.ts", {
+    "src/lib/patient-access.ts": accessMock,
     "src/lib/auth.ts": { getPatientSessionFromCookies: patient },
     "src/lib/db.ts": { prisma: { patient: { findUnique: async () => ({ status: "ACTIVE" }) } } },
     "src/lib/patientCode.ts": {},
@@ -164,6 +168,7 @@ test("upload token binds ownership, path, maximum size and callback identity", a
   let options; let updated;
   const route = load("src/app/api/patient/recordings/upload/route.ts", {
     "@vercel/blob/client": { handleUpload: async (opts) => { options = opts; return {}; } },
+    "src/lib/patient-access.ts": accessMock,
     "src/lib/auth.ts": { getPatientSessionFromCookies: patient },
     "src/lib/db.ts": { prisma: { videoRecording: {
       findFirst: async ({ where }) => where.id === "fake-recording" && where.patientId === patient().patientRecordId
@@ -263,6 +268,7 @@ test("login throttle uses atomic shared storage and ignores untrusted forwarded 
 test("authenticated RAG ignores another patient ID supplied by the client", async () => {
   let saved;
   const route = load("src/app/api/chat/rag/route.ts", {
+    "src/lib/patient-access.ts": accessMock,
     "src/lib/auth.ts": { getPatientSessionFromCookies: patient },
     "src/lib/db.ts": { prisma: { patient: { findUnique: async () => ({ status: "ACTIVE" }) }, chatLog: { createMany: async (args) => { saved = args.data; } } } },
     "src/lib/rag.ts": { retrieveRelevantChunks: async () => [], buildContextWindow: () => "" },

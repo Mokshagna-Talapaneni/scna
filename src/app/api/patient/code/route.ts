@@ -1,75 +1,22 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getPatientSessionFromCookies } from "@/lib/auth";
-import { ensureTodayCodeForPatient, getTodayAssignmentForPatient, refreshTodayCodeForPatient } from "@/lib/patientCode";
-import { prisma } from "@/lib/db";
-
-async function requirePatient(req: NextRequest) {
-  const session = getPatientSessionFromCookies(req.cookies);
-  if (!session) return { response: NextResponse.json({ error: "Not authenticated" }, { status: 401 }) };
-
-  const patient = await prisma.patient.findUnique({
-    where: { id: session.patientRecordId },
-  });
-
-  if (!patient) {
-    return { response: NextResponse.json({ error: "Patient not found" }, { status: 401 }) };
-  }
-
-  return { patient };
-}
-
+import { refreshTodayCodeForPatient } from "@/lib/patientCode";
+import { requirePatient, patientError, PatientAccessError } from "@/lib/patient-access";
+import { readJsonLimited } from "@/lib/request-body";
 export async function GET(req: NextRequest) {
-  const { response, patient } = await requirePatient(req);
-  if (response) return response;
-
-  const assignment = await getTodayAssignmentForPatient(patient.id);
-
-  return NextResponse.json({
-    code: assignment?.code.code ?? null,
-    assignedFor: assignment?.assignedFor?.toISOString() ?? null,
-    status: assignment ? "assigned" : "not_assigned",
-  });
+  try {
+    const { assignment } = await requirePatient(req);
+    return NextResponse.json({ code: assignment.code.code, codeId: assignment.codeId, status: "assigned", assignmentId: assignment.id }, { headers: { "Cache-Control": "private, no-store" } });
+  } catch (error) { return patientError(error); }
 }
-
-export async function POST(req: NextRequest) {
-  const { response, patient } = await requirePatient(req);
-  if (response) return response;
-
-  const assignment = await ensureTodayCodeForPatient(patient.id);
-
-  if (!assignment) {
-    return NextResponse.json(
-      { code: null, assignedFor: null, status: "no_code_available" },
-      { status: 409 }
-    );
-  }
-
-  return NextResponse.json({
-    code: assignment.code.code,
-    assignedFor: assignment.assignedFor.toISOString(),
-    status: "assigned",
-  });
-}
-
+// Login assigns a code atomically. This endpoint cannot create a second session.
+export const POST = GET;
 export async function PATCH(req: NextRequest) {
-  const { response, patient } = await requirePatient(req);
-  if (response) return response;
-
-  const existing = await getTodayAssignmentForPatient(patient.id);
-  const assignment = existing
-    ? await refreshTodayCodeForPatient(patient.id)
-    : await ensureTodayCodeForPatient(patient.id);
-
-  if (!assignment) {
-    return NextResponse.json(
-      { code: null, assignedFor: null, status: "no_code_available" },
-      { status: 409 }
-    );
-  }
-
-  return NextResponse.json({
-    code: assignment.code.code,
-    assignedFor: assignment.assignedFor.toISOString(),
-    status: "assigned",
-  });
+  try {
+    const { session } = await requirePatient(req);
+    const body = await readJsonLimited(req, 1024) as { codeId?: string };
+    if (typeof body?.codeId !== "string") throw new PatientAccessError(400, "Reload your code before requesting another.");
+    const assignment = await refreshTodayCodeForPatient(session.patientRecordId, session.codeAssignmentId, body.codeId);
+    if (!assignment) throw new PatientAccessError(409, "A replacement code is unavailable or stimulation has already started.");
+    return NextResponse.json({ code: assignment.code.code, codeId: assignment.codeId, assignmentId: assignment.id, status: "assigned" });
+  } catch (error) { return patientError(error); }
 }

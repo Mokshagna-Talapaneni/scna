@@ -45,6 +45,9 @@ export default function PatientsPage() {
     [ActivityType.SESSION_COMPLETE]: true,
     [ActivityType.CODE_ASSIGNED]: false,
     [ActivityType.LOGIN]: false,
+    [ActivityType.RECORDING_FAILED]: true,
+    [ActivityType.CONSENT_GIVEN]: true,
+    [ActivityType.ALERT_SENT]: true,
   });
   const [activities, setActivities] = useState<
     { id: string; type: ActivityType; createdAt: string; note: string | null }[]
@@ -294,7 +297,7 @@ export default function PatientsPage() {
         <div className="panel-header-row">
           <h2 className="section-title">Patient activity</h2>
           <div className="pill-group">
-            {[ActivityType.SESSION_COMPLETE, ActivityType.CODE_ASSIGNED, ActivityType.LOGIN].map((type) => (
+            {Object.values(ActivityType).map((type) => (
               <label key={type} className="pill-button pill-button-secondary" style={{ cursor: "pointer" }}>
                 <input
                   type="checkbox"
