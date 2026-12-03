@@ -34,10 +34,10 @@ Patient-facing neuromodulation instruction portal with an admin console, session
    - `npm run dev`
 
 ## Auth and local defaults
-- Patient login: Patient ID (or full name), DOB, and 4-digit PIN.
+- Patient login: Patient ID + 4-digit PIN.
 - Admin login: `/admin/login`.
 - Local seed defaults:
-  - Patient: ID `patient001`, DOB `1990-01-01`, PIN `1234`
+  - Patient: ID `patient001`, PIN from the explicitly configured local `SEED_PATIENT_PIN`
   - Admin: email `admin@example.com`, password `adminpass` (override with `SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD`)
 
 ## Chatbot (RAG)

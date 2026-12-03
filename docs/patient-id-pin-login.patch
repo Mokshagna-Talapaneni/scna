@@ -1,0 +1,444 @@
+diff --git a/Neuromodulation_Technical_Handover.md b/Neuromodulation_Technical_Handover.md
+--- a/Neuromodulation_Technical_Handover.md
++++ b/Neuromodulation_Technical_Handover.md
+@@ -13,7 +13,7 @@
+ ### Patient-facing pages
+ - `/` redirects to `/login`.
+ - `/login` (Patient Information)
+-  - Patient enters patient ID (or full name), DOB, and 4-digit PIN.
++  - Patient enters Patient ID + 4-digit PIN.
+   - POST `/api/patient/login` sets patient session cookie and assigns today's code.
+   - On success, navigates to `/consent`.
+ - `/consent`
+@@ -94,7 +94,7 @@
+ ```
+ 
+ ## Authentication
+-- Patients authenticate via Patient ID (or name) + DOB + 4-digit PIN.
++- Patients authenticate via Patient ID + 4-digit PIN.
+ - Patient session cookie is set server-side after login; all patient APIs read it.
+ - Admin routes are protected by session cookies and middleware checks.
+ - Admin accounts are created via `/admin/admins` (or seeded/INIT_* on first run).
+diff --git a/README.md b/README.md
+--- a/README.md
++++ b/README.md
+@@ -34,10 +34,10 @@
+    - `npm run dev`
+ 
+ ## Auth and local defaults
+-- Patient login: Patient ID (or full name), DOB, and 4-digit PIN.
++- Patient login: Patient ID + 4-digit PIN.
+ - Admin login: `/admin/login`.
+ - Local seed defaults:
+-  - Patient: ID `patient001`, DOB `1990-01-01`, PIN `1234`
++  - Patient: ID `patient001`, PIN from the explicitly configured local `SEED_PATIENT_PIN`
+   - Admin: email `admin@example.com`, password `adminpass` (override with `SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD`)
+ 
+ ## Chatbot (RAG)
+diff --git a/prisma/migrations/20261203130000_patient_login_attempts/migration.sql b/prisma/migrations/20261203130000_patient_login_attempts/migration.sql
+--- /dev/null
++++ b/prisma/migrations/20261203130000_patient_login_attempts/migration.sql
+@@ -0,0 +1,7 @@
++CREATE TABLE "LoginAttempt" (
++  "id" TEXT NOT NULL PRIMARY KEY,
++  "key" TEXT NOT NULL,
++  "success" BOOLEAN NOT NULL,
++  "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
++);
++CREATE INDEX "LoginAttempt_key_createdAt_idx" ON "LoginAttempt"("key", "createdAt");
+diff --git a/prisma/schema.prisma b/prisma/schema.prisma
+--- a/prisma/schema.prisma
++++ b/prisma/schema.prisma
+@@ -401,4 +401,12 @@
+   @@index([status, createdAt])
+   @@index([deliveryStatus, deliveryClaimedAt])
+   @@index([patientId, createdAt])
++}
++
++model LoginAttempt {
++  id String @id @default(cuid())
++  key String
++  success Boolean
++  createdAt DateTime @default(now())
++  @@index([key, createdAt])
+ }
+diff --git a/prisma/seed.js b/prisma/seed.js
+--- a/prisma/seed.js
++++ b/prisma/seed.js
+@@ -81,6 +81,7 @@
+   });
+ 
+   console.log("Seed complete.");
++  console.log(`Patient login -> ID: ${patient.patientId}, PIN: ${patientPin}`);
+   console.log(`Timezone -> ${studySettings.timezone}`);
+ }
+ 
+diff --git a/src/app/api/patient/login/route.ts b/src/app/api/patient/login/route.ts
+--- a/src/app/api/patient/login/route.ts
++++ b/src/app/api/patient/login/route.ts
+@@ -1,127 +1,40 @@
+-import { normalizePatientId } from "@/lib/patient-id";
+-import { readJsonLimited } from "@/lib/request-body";
+-import { sessionTimes } from "@/lib/session";
+-import { allowLoginIp, allowLoginAccount, loginFailure } from "@/lib/login-security";
+ import { NextRequest, NextResponse } from "next/server";
+ import bcrypt from "bcryptjs";
+ import { prisma } from "@/lib/db";
+-import { ensureTodayCodeForPatient } from "@/lib/patientCode";
++import { readJsonLimited } from "@/lib/request-body";
++import { sessionTimes } from "@/lib/session";
+ import { setPatientSessionCookie } from "@/lib/auth";
+-import { ActivityType, PatientStatus } from "@prisma/client";
+-
+-type LoginBody = {
+-  patientId?: string;
+-  dob?: string;
+-  pin?: string;
+-};
+-
+-function parseDateOnly(value?: string) {
+-  if (!value) return null;
+-  const date = new Date(value);
+-  return isNaN(date.getTime()) ? null : date;
+-}
+-
+-function datesEqualByDay(a: Date, b: Date) {
+-  return (
+-    a.getUTCFullYear() === b.getUTCFullYear() &&
+-    a.getUTCMonth() === b.getUTCMonth() &&
+-    a.getUTCDate() === b.getUTCDate()
+-  );
+-}
+-
++import { ensureTodayCodeForPatient } from "@/lib/patientCode";
++import { patientLoginAttempt, patientLoginKeys, PATIENT_LOGIN_LIMIT_MESSAGE } from "@/lib/patient-login-attempts";
++const invalid = () => NextResponse.json({ error: "Invalid Patient ID or PIN." }, { status: 401, headers: { "Cache-Control": "no-store" } });
+ export async function POST(req: NextRequest) {
+   try {
+-  if (!await allowLoginIp(req, "patient")) return loginFailure();
+-  const body = (await readJsonLimited(req, 4096)) as LoginBody;
+-  const patientInput = typeof body.patientId === "string" ? normalizePatientId(body.patientId) : "";
+-  const pin = typeof body.pin === "string" ? body.pin : "";
+-  const dobInput = parseDateOnly(typeof body.dob === "string" ? body.dob : undefined);
+-
+-  if (!patientInput || patientInput.length > 254 || !dobInput || !/^\d{4}$/.test(pin)) return loginFailure();
+-  if (!await allowLoginAccount("patient", patientInput)) return loginFailure();
+-
+-  let patient = await prisma.patient.findUnique({
+-    where: { patientId: patientInput },
+-  });
+-
+-  // Legacy non-SL IDs remain unchanged in storage; reject ambiguous case matches.
+-  if (!patient) {
+-    const matches = await prisma.patient.findMany({ where: { patientId: { equals: patientInput, mode: "insensitive" } }, take: 2 });
+-    if (matches.length > 1) return loginFailure();
+-    patient = matches[0] ?? null;
+-  }
+-  if (!patient) {
+-    const nameParts = patientInput.split(/\s+/).filter(Boolean);
+-    if (nameParts.length >= 2) {
+-      const [firstName, ...rest] = nameParts;
+-      const lastName = rest.join(" ");
+-      const matches = await prisma.patient.findMany({
+-        where: {
+-          status: PatientStatus.ACTIVE,
+-          firstName: { equals: firstName, mode: "insensitive" },
+-          lastName: { equals: lastName, mode: "insensitive" },
+-        },
+-        take: 2,
+-      });
+-
+-      if (matches.length === 1) {
+-        patient = matches[0];
+-      } else if (matches.length > 1) {
+-        return loginFailure();
+-      }
+-    }
+-  }
+-
+-  // Resolve aliases to the canonical ID so name and ID attempts share the same rate budget.
+-  if (patient && patientInput.toLowerCase() !== patient.patientId.toLowerCase() &&
+-      !await allowLoginAccount("patient", patient.patientId)) return loginFailure();
+-  const pinOk = await bcrypt.compare(pin, patient?.pinHash ?? "$2b$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy");
+-  if (!patient || patient.status === PatientStatus.INACTIVE) {
+-    return loginFailure();
+-  }
+-
+-  const dobMatches = datesEqualByDay(patient.dob, dobInput);
+-  if (!dobMatches) {
+-    return loginFailure();
+-  }
+-
+-
+-  if (!pinOk) {
+-    return loginFailure();
+-  }
+-
+-  await prisma.patient.update({
+-    where: { id: patient.id },
+-    data: { lastLoginAt: new Date() },
+-  });
+-
+-  await prisma.patientActivity.create({
+-    data: {
+-      patientId: patient.id,
+-      type: ActivityType.LOGIN,
+-      note: "Patient logged in",
+-    },
+-  });
+-
+-  const assignment = await ensureTodayCodeForPatient(patient.id);
+-
+-  if (!assignment || assignment.status !== "ACTIVE" || assignment.sessionCompletedAt) return loginFailure();
+-
+-  const res = NextResponse.json({
+-    patientId: patient.patientId,
+-    name: [patient.firstName, patient.lastName].filter(Boolean).join(" ") || null,
+-    todaysCode: assignment?.code.code ?? null,
+-    assignedFor: assignment?.assignedFor?.toISOString() ?? null,
+-    status: assignment ? "assigned" : "no_code_available",
+-  });
+-
+-  setPatientSessionCookie(res, {
+-    patientRecordId: patient.id,
+-    codeAssignmentId: assignment.id,
+-    patientId: patient.patientId,
+-    ...sessionTimes(),
+-  });
+-  res.headers.set("Cache-Control", "no-store");
+-  return res;
+-  } catch { return loginFailure(); }
++    await prisma.loginAttempt.deleteMany({ where: { createdAt: { lt: new Date(Date.now() - 24 * 60 * 60 * 1000) } } });
++    const body = await readJsonLimited(req, 4096).catch(() => null) as { patientId?: unknown; pin?: unknown } | null;
++    const patientId = typeof body?.patientId === "string" ? body.patientId.trim() : "";
++    const pin = typeof body?.pin === "string" ? body.pin : "";
++    const validInput = !!patientId && patientId.length <= 254 && /^\d{4}$/.test(pin);
++    const result = await patientLoginAttempt(patientLoginKeys(req, patientId.slice(0, 254)), async (tx) => {
++      if (!validInput || !process.env.AUTH_SECRET) return null;
++      // DOB no longer used for login; removal pending study decision.
++      const matches = await tx.patient.findMany({ where: { patientId: { equals: patientId, mode: "insensitive" } }, take: 2,
++        select: { id: true, patientId: true, firstName: true, lastName: true, pinHash: true, status: true } });
++      const patient = matches.length === 1 ? matches[0] : null;
++      const pinOk = await bcrypt.compare(pin, patient?.pinHash ?? "$2b$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy");
++      return patient && patient.status === "ACTIVE" && pinOk ? patient : null;
++    });
++    if (!validInput) return NextResponse.json({ error: "Enter your Patient ID and 4-digit PIN." }, { status: 400, headers: { "Cache-Control": "no-store" } });
++    if (result.limited) return NextResponse.json({ error: PATIENT_LOGIN_LIMIT_MESSAGE }, { status: 429, headers: { "Cache-Control": "no-store" } });
++    const patient = result.patient;
++    if (!patient) return invalid();
++    // Assignment helper owns CODE_ASSIGNED logging; do not duplicate it here.
++    const assignment = await ensureTodayCodeForPatient(patient.id);
++    if (!assignment || assignment.status !== "ACTIVE" || assignment.sessionCompletedAt) return invalid();
++    await prisma.patient.update({ where: { id: patient.id }, data: { lastLoginAt: new Date() } });
++    await prisma.patientActivity.create({ data: { patientId: patient.id, type: "LOGIN", note: "Patient logged in" } });
++    const response = NextResponse.json({ patientId: patient.patientId, name: [patient.firstName, patient.lastName].filter(Boolean).join(" ") || null,
++      todaysCode: assignment.code.code, assignedFor: assignment.assignedFor.toISOString(), status: "assigned" }, { headers: { "Cache-Control": "no-store" } });
++    setPatientSessionCookie(response, { patientRecordId: patient.id, patientId: patient.patientId, codeAssignmentId: assignment.id, ...sessionTimes() });
++    return response;
++  } catch { return invalid(); }
+ }
+diff --git a/src/app/login/page.tsx b/src/app/login/page.tsx
+--- a/src/app/login/page.tsx
++++ b/src/app/login/page.tsx
+@@ -6,7 +6,6 @@
+ 
+ type LoginFormValues = {
+   patientId: string;
+-  dateOfBirth: string;
+   pin: string;
+ };
+ 
+@@ -25,7 +24,6 @@
+         headers: { "Content-Type": "application/json" },
+         body: JSON.stringify({
+           patientId: data.patientId,
+-          dob: data.dateOfBirth,
+           pin: data.pin,
+         }),
+       });
+@@ -48,34 +46,22 @@
+       <h1 className="page-title">Patient Information</h1>
+ 
+       <p className="page-subtitle">
+-        Please enter your information to begin. If you are unsure, ask your
+-        clinician which ID to use.
++        Enter your Patient ID and 4-digit PIN. If you are unsure, contact the study team.
+       </p>
+ 
+       <form onSubmit={handleSubmit(onSubmit)}>
+         <div className="form-field">
+           <label className="form-label" htmlFor="patientId">
+-            Patient ID (or Name)
++            Patient ID
+           </label>
+           <input
+             id="patientId"
+             className="form-input"
+-            placeholder="Enter your Patient ID (e.g., SL01)"
++            placeholder="e.g., SL01" autoComplete="off" autoCapitalize="characters"
+             {...register("patientId", { required: true })}
+           />
+         </div>
+ 
+-        <div className="form-field">
+-          <label className="form-label" htmlFor="dob">
+-            Date of Birth
+-          </label>
+-          <input
+-            id="dob"
+-            type="date"
+-            className="form-input"
+-            {...register("dateOfBirth", { required: true })}
+-          />
+-        </div>
+ 
+         <div className="form-field">
+           <label className="form-label" htmlFor="pin">
+@@ -83,7 +69,7 @@
+           </label>
+           <input
+             id="pin"
+-            type="password"
++            type="password" autoComplete="off"
+             className="form-input"
+             placeholder="Enter your 4-digit PIN"
+             inputMode="numeric"
+@@ -97,7 +83,7 @@
+         {error && <p className="form-error">{error}</p>}
+ 
+         <div className="button-row">
+-          <button type="submit" className="btn btn-primary">
++          <button type="submit" className="btn btn-primary" disabled={loading}>
+             {loading ? "Signing in..." : "Continue"}
+           </button>
+         </div>
+diff --git a/src/lib/patient-login-attempts.ts b/src/lib/patient-login-attempts.ts
+--- /dev/null
++++ b/src/lib/patient-login-attempts.ts
+@@ -0,0 +1,20 @@
++import type { NextRequest } from "next/server";
++import type { Prisma } from "@prisma/client";
++import { prisma } from "./db";
++export const PATIENT_LOGIN_LIMIT_MESSAGE = "Too many attempts. Please wait 15 minutes or contact the study team.";
++export function patientLoginKeys(req: NextRequest, patientId: string) {
++  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
++  return [`id:${patientId.trim().toUpperCase()}`, `ip:${ip}`];
++}
++export async function patientLoginAttempt<T>(keys: string[], verify: (tx: Prisma.TransactionClient) => Promise<T | null>) {
++  return prisma.$transaction(async (tx) => {
++    // Stable ordering prevents deadlocks when requests share either identity or IP.
++    for (const key of [...keys].sort()) await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`;
++    const since = new Date(Date.now() - 15 * 60 * 1000);
++    const counts = await Promise.all(keys.map((key) => tx.loginAttempt.count({ where: { key, success: false, createdAt: { gt: since } } })));
++    const limited = counts[0] >= 10 || counts[1] >= 30;
++    const patient = limited ? null : await verify(tx);
++    await tx.loginAttempt.createMany({ data: keys.map((key) => ({ key, success: patient !== null })) });
++    return { limited, patient };
++  }, { maxWait: 15_000, timeout: 15_000 });
++}
+diff --git a/tests/patient-accounts.test.cjs b/tests/patient-accounts.test.cjs
+--- a/tests/patient-accounts.test.cjs
++++ b/tests/patient-accounts.test.cjs
+@@ -24,19 +24,6 @@
+  const route=load('src/app/api/admin/patients/[id]/reset-pin/route.ts',adminMocks('SUB_ADMIN'));
+  for(const pin of ['', '123','12345','abcd',' 1234 ',1234,null])assert.equal((await route.POST(req('/api/admin/patients/fake/reset-pin',{pin}),{params:Promise.resolve({id:'fake'})})).status,400);
+ });
+-test('patient login normalizes lowercase/padding and rejects inactive accounts',async()=>{
+- for(const status of ['ACTIVE','INACTIVE']){
+- let lookedUp;
+- const route=load('src/app/api/patient/login/route.ts',{
+- 'src/lib/db.ts':{prisma:{patient:{findUnique:async({where})=>{lookedUp=where.patientId;return {id:'fake',patientId:'SL01',status,dob:new Date('1990-01-01'),pinHash:'fake'};},update:async()=>{}},patientActivity:{create:async()=>{}}}},
+- 'src/lib/login-security.ts':{allowLoginIp:async()=>true,allowLoginAccount:async()=>true,loginFailure:()=>Response.json({error:'Invalid credentials'},{status:401})},
+- 'src/lib/patientCode.ts':{ensureTodayCodeForPatient:async()=>({id:'fake-session',status:'ACTIVE',code:{code:'FAKE'}})},
+- 'src/lib/auth.ts':{setPatientSessionCookie:()=>{}},'bcryptjs':{compare:async()=>true},
+- });
+- const response=await route.POST(req('/api/patient/login',{patientId:'  sl01  ',dob:'1990-01-01',pin:'0123'}));
+- assert.equal(lookedUp,'SL01');assert.equal(response.status,status==='ACTIVE'?200:401);
+- }
+-});
+ test('fixed-window limit admits ten requests and returns the generic error',async()=>{
+  let requests=0;const security=load('src/lib/login-security.ts',{'src/lib/db.ts':{prisma:{$queryRaw:async(strings)=>{
+  const sql=strings.join('?');assert.doesNotMatch(sql,/lockedUntil/);return [{requests:++requests}];}}}});
+diff --git a/tests/patient-id-pin-login.test.cjs b/tests/patient-id-pin-login.test.cjs
+--- /dev/null
++++ b/tests/patient-id-pin-login.test.cjs
+@@ -0,0 +1,47 @@
++/* eslint-disable @typescript-eslint/no-require-imports */
++const {test}=require('node:test'); const assert=require('node:assert/strict');
++const {NextRequest}=require('next/server'); const {load}=require('./load-ts.cjs');
++process.env.AUTH_SECRET='fake-test-only-secret';
++function fixture(status='ACTIVE') {
++ const rows=[],activities=[];let lookups=0,updates=0;
++ const attempt={deleteMany:async({where})=>{for(let i=rows.length-1;i>=0;i--)if(rows[i].createdAt<where.createdAt.lt)rows.splice(i,1);},
++ count:async({where})=>rows.filter(r=>r.key===where.key&&!r.success&&r.createdAt>where.createdAt.gt).length,
++ createMany:async({data})=>rows.push(...data.map(r=>({...r,createdAt:new Date()})))};
++ const patient={findMany:async({where})=>{lookups++;assert.equal(where.patientId.mode,'insensitive');return where.patientId.equals.toUpperCase()==='SL01'?[{id:'fake',patientId:'SL01',pinHash:'fake',status}]:[];},update:async()=>{updates++;}};
++ const db={loginAttempt:attempt,patient,patientActivity:{create:async({data})=>activities.push(data.type)}};
++ db.$transaction=async fn=>fn({...db,$executeRaw:async()=>{}});
++ const route=load('src/app/api/patient/login/route.ts',{'src/lib/db.ts':{prisma:db},'bcryptjs':{compare:async pin=>pin==='0123'},
++ 'src/lib/patientCode.ts':{ensureTodayCodeForPatient:async()=>{activities.push('CODE_ASSIGNED');return {id:'fake-session',status:'ACTIVE',code:{code:'FAKE'},assignedFor:new Date('2026-12-03')};}}});
++ const login=(body,ip='192.0.2.1')=>route.POST(new NextRequest('https://example.test/api/patient/login',{method:'POST',headers:{'x-forwarded-for':`${ip}, 192.0.2.200`},body:JSON.stringify(body)}));
++ return {rows,activities,login,lookups:()=>lookups,updates:()=>updates};
++}
++test('ID and PIN login succeeds, normalizes case/padding and sets a cookie',async()=>{
++ for(const patientId of ['SL01','sl01','  sl01  ']){const f=fixture();const r=await f.login({patientId,pin:'0123'});assert.equal(r.status,200);assert.match(r.headers.get('set-cookie'),/patient_session=/);assert.equal(f.updates(),1);assert.deepEqual(f.activities,['CODE_ASSIGNED','LOGIN']);assert.deepEqual(f.rows.map(r=>r.key),['id:SL01','ip:192.0.2.1']);assert.ok(f.rows.every(r=>r.success));}
++});
++test('unknown ID, inactive patient, name and wrong PIN return identical 401 bodies',async()=>{
++ const results=[];for(const [status,body] of [['ACTIVE',{patientId:'UNKNOWN',pin:'0123'}],['ACTIVE',{patientId:'Fake Person',pin:'0123'}],['ACTIVE',{patientId:'SL01',pin:'9999'}],['INACTIVE',{patientId:'SL01',pin:'0123'}]]){
++ const f=fixture(status);const r=await f.login(body);assert.equal(r.status,401);results.push(await r.json());assert.equal(f.lookups(),1);assert.equal(f.activities.length,0);assert.ok(f.rows.every(r=>!r.success));}
++ for(const result of results)assert.deepEqual(result,{error:'Invalid Patient ID or PIN.'});
++});
++test('invalid PIN or missing ID returns exact 400 message',async()=>{
++ for(const pin of ['', '123','12345','abcd',' 0123 ',1234,null]){const f=fixture();const r=await f.login({patientId:'SL01',pin});assert.equal(r.status,400);assert.deepEqual(await r.json(),{error:'Enter your Patient ID and 4-digit PIN.'});}
++ assert.equal((await fixture().login({pin:'0123'})).status,400);
++});
++test('DOB is ignored, including malformed DOB',async()=>{
++ for(const extra of [{},{dob:'1900-01-01'},{dob:'not-a-date'},{dob:{unexpected:true}}]){const f=fixture();assert.equal((await f.login({patientId:'SL01',pin:'0123',...extra})).status,200);}
++});
++test('11th failure per ID is rate limited even from a different IP',async()=>{
++ const f=fixture();for(let i=0;i<10;i++)assert.equal((await f.login({patientId:'sl01',pin:'9999'},`192.0.2.${i+1}`)).status,401);
++ const r=await f.login({patientId:' SL01 ',pin:'0123'},'192.0.2.40');assert.equal(r.status,429);assert.deepEqual(await r.json(),{error:'Too many attempts. Please wait 15 minutes or contact the study team.'});assert.equal(f.lookups(),10);
++});
++test('31st failure per IP is limited across different IDs',async()=>{
++ const f=fixture();for(let i=0;i<30;i++)assert.equal((await f.login({patientId:`FAKE${i}`,pin:'9999'})).status,401);
++ assert.equal((await f.login({patientId:'SL01',pin:'0123'})).status,429);
++});
++test('rolling window expires, successful attempts do not count, old rows are pruned',async()=>{
++ const f=fixture();for(let i=0;i<12;i++)assert.equal((await f.login({patientId:'SL01',pin:'0123'})).status,200);
++ for(let i=0;i<10;i++)await f.login({patientId:'SL01',pin:'9999'});
++ f.rows.forEach(r=>{r.createdAt=new Date(Date.now()-16*60*1000);});
++ f.rows.push({key:'id:OLD',success:false,createdAt:new Date(Date.now()-25*60*60*1000)});
++ assert.equal((await f.login({patientId:'SL01',pin:'0123'})).status,200);assert.ok(!f.rows.some(r=>r.key==='id:OLD'));
++});
+diff --git a/tests/phase1-security.test.cjs b/tests/phase1-security.test.cjs
+--- a/tests/phase1-security.test.cjs
++++ b/tests/phase1-security.test.cjs
+@@ -224,28 +224,6 @@
+     const req = scenario === "bad-json" ? new NextRequest("https://example.test/api/admin/login", { method: "POST", body: "{" })
+       : request("/api/admin/login", "POST", scenario === "missing" ? {} : { email: "admin@example.test", password: "fake-password" });
+     const response = await route.POST(req);
+-    results.push([response.status, await response.text()]);
+-  }
+-  for (const result of results) assert.deepEqual(result, results[0]);
+-  assert.equal(results[0][0], 401);
+-});
+-test("patient login failures are generic for missing, unknown, inactive, DOB, PIN and rate limiting", async () => {
+-  const results = [];
+-  for (const scenario of ["missing", "unknown", "inactive", "dob", "pin", "limited"]) {
+-    const route = load("src/app/api/patient/login/route.ts", {
+-      "src/lib/db.ts": { prisma: { patient: { findUnique: async () => scenario === "unknown" ? null : {
+-        id: "fake", patientId: "FAKE-001", status: scenario === "inactive" ? "INACTIVE" : "ACTIVE", dob: new Date("1990-01-01"), pinHash: "fake-hash",
+-      } } } },
+-      "bcryptjs": { compare: async () => scenario !== "pin" },
+-      "src/lib/patientCode.ts": {},
+-      "src/lib/login-security.ts": {
+-        allowLoginIp: async () => true, allowLoginAccount: async () => scenario !== "limited",
+-        loginFailure: () => Response.json({ error: "Unable to sign in. Check your details or try again later." }, { status: 401 }),
+-      },
+-    });
+-    const response = await route.POST(request("/api/patient/login", "POST", scenario === "missing" ? {} : {
+-      patientId: "FAKE-001", dob: scenario === "dob" ? "1990-01-02" : "1990-01-01", pin: "2468",
+-    }));
+     results.push([response.status, await response.text()]);
+   }
+   for (const result of results) assert.deepEqual(result, results[0]);

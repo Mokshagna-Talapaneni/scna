@@ -402,3 +402,11 @@ model AdverseEventAlert {
   @@index([deliveryStatus, deliveryClaimedAt])
   @@index([patientId, createdAt])
 }
+
+model LoginAttempt {
+  id String @id @default(cuid())
+  key String
+  success Boolean
+  createdAt DateTime @default(now())
+  @@index([key, createdAt])
+}

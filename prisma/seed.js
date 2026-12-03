@@ -81,6 +81,7 @@ async function main() {
   });
 
   console.log("Seed complete.");
+  console.log(`Patient login -> ID: ${patient.patientId}, PIN: ${patientPin}`);
   console.log(`Timezone -> ${studySettings.timezone}`);
 }
 

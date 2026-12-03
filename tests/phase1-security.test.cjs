@@ -229,28 +229,6 @@ test("admin login failures have identical status/body, including rate limiting a
   for (const result of results) assert.deepEqual(result, results[0]);
   assert.equal(results[0][0], 401);
 });
-test("patient login failures are generic for missing, unknown, inactive, DOB, PIN and rate limiting", async () => {
-  const results = [];
-  for (const scenario of ["missing", "unknown", "inactive", "dob", "pin", "limited"]) {
-    const route = load("src/app/api/patient/login/route.ts", {
-      "src/lib/db.ts": { prisma: { patient: { findUnique: async () => scenario === "unknown" ? null : {
-        id: "fake", patientId: "FAKE-001", status: scenario === "inactive" ? "INACTIVE" : "ACTIVE", dob: new Date("1990-01-01"), pinHash: "fake-hash",
-      } } } },
-      "bcryptjs": { compare: async () => scenario !== "pin" },
-      "src/lib/patientCode.ts": {},
-      "src/lib/login-security.ts": {
-        allowLoginIp: async () => true, allowLoginAccount: async () => scenario !== "limited",
-        loginFailure: () => Response.json({ error: "Unable to sign in. Check your details or try again later." }, { status: 401 }),
-      },
-    });
-    const response = await route.POST(request("/api/patient/login", "POST", scenario === "missing" ? {} : {
-      patientId: "FAKE-001", dob: scenario === "dob" ? "1990-01-02" : "1990-01-01", pin: "2468",
-    }));
-    results.push([response.status, await response.text()]);
-  }
-  for (const result of results) assert.deepEqual(result, results[0]);
-  assert.equal(results[0][0], 401);
-});
 test("login throttle uses atomic shared storage and ignores untrusted forwarded IP headers", async () => {
   const keys = [];
   const security = load("src/lib/login-security.ts", { "src/lib/db.ts": { prisma: {

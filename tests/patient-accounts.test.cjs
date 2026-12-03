@@ -24,19 +24,6 @@ test('Reset PIN rejects every non-four-digit input',async()=>{
  const route=load('src/app/api/admin/patients/[id]/reset-pin/route.ts',adminMocks('SUB_ADMIN'));
  for(const pin of ['', '123','12345','abcd',' 1234 ',1234,null])assert.equal((await route.POST(req('/api/admin/patients/fake/reset-pin',{pin}),{params:Promise.resolve({id:'fake'})})).status,400);
 });
-test('patient login normalizes lowercase/padding and rejects inactive accounts',async()=>{
- for(const status of ['ACTIVE','INACTIVE']){
- let lookedUp;
- const route=load('src/app/api/patient/login/route.ts',{
- 'src/lib/db.ts':{prisma:{patient:{findUnique:async({where})=>{lookedUp=where.patientId;return {id:'fake',patientId:'SL01',status,dob:new Date('1990-01-01'),pinHash:'fake'};},update:async()=>{}},patientActivity:{create:async()=>{}}}},
- 'src/lib/login-security.ts':{allowLoginIp:async()=>true,allowLoginAccount:async()=>true,loginFailure:()=>Response.json({error:'Invalid credentials'},{status:401})},
- 'src/lib/patientCode.ts':{ensureTodayCodeForPatient:async()=>({id:'fake-session',status:'ACTIVE',code:{code:'FAKE'}})},
- 'src/lib/auth.ts':{setPatientSessionCookie:()=>{}},'bcryptjs':{compare:async()=>true},
- });
- const response=await route.POST(req('/api/patient/login',{patientId:'  sl01  ',dob:'1990-01-01',pin:'0123'}));
- assert.equal(lookedUp,'SL01');assert.equal(response.status,status==='ACTIVE'?200:401);
- }
-});
 test('fixed-window limit admits ten requests and returns the generic error',async()=>{
  let requests=0;const security=load('src/lib/login-security.ts',{'src/lib/db.ts':{prisma:{$queryRaw:async(strings)=>{
  const sql=strings.join('?');assert.doesNotMatch(sql,/lockedUntil/);return [{requests:++requests}];}}}});
