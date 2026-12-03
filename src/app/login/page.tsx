@@ -6,7 +6,6 @@ import { useState } from "react";
 
 type LoginFormValues = {
   patientId: string;
-  dateOfBirth: string;
   pin: string;
 };
 
@@ -25,7 +24,6 @@ export default function LoginPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           patientId: data.patientId,
-          dob: data.dateOfBirth,
           pin: data.pin,
         }),
       });
@@ -48,34 +46,22 @@ export default function LoginPage() {
       <h1 className="page-title">Patient Information</h1>
 
       <p className="page-subtitle">
-        Please enter your information to begin. If you are unsure, ask your
-        clinician which ID to use.
+        Enter your Patient ID and 4-digit PIN. If you are unsure, contact the study team.
       </p>
 
       <form onSubmit={handleSubmit(onSubmit)}>
         <div className="form-field">
           <label className="form-label" htmlFor="patientId">
-            Patient ID (or Name)
+            Patient ID
           </label>
           <input
             id="patientId"
             className="form-input"
-            placeholder="Enter your Patient ID (e.g., SL01)"
+            placeholder="e.g., SL01" autoComplete="off" autoCapitalize="characters"
             {...register("patientId", { required: true })}
           />
         </div>
 
-        <div className="form-field">
-          <label className="form-label" htmlFor="dob">
-            Date of Birth
-          </label>
-          <input
-            id="dob"
-            type="date"
-            className="form-input"
-            {...register("dateOfBirth", { required: true })}
-          />
-        </div>
 
         <div className="form-field">
           <label className="form-label" htmlFor="pin">
@@ -83,7 +69,7 @@ export default function LoginPage() {
           </label>
           <input
             id="pin"
-            type="password"
+            type="password" autoComplete="off"
             className="form-input"
             placeholder="Enter your 4-digit PIN"
             inputMode="numeric"
@@ -97,7 +83,7 @@ export default function LoginPage() {
         {error && <p className="form-error">{error}</p>}
 
         <div className="button-row">
-          <button type="submit" className="btn btn-primary">
+          <button type="submit" className="btn btn-primary" disabled={loading}>
             {loading ? "Signing in..." : "Continue"}
           </button>
         </div>
