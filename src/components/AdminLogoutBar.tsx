@@ -28,7 +28,7 @@ export function AdminLogoutBar({ email, role }: { email: string; role: "ADMIN" |
         <span>Admin</span>
       </div>
       <div className="admin-logout-links">
-{role === "ADMIN" && <><Link href="/admin/audit">Audit log</Link><Link href="/admin/security">Unlock account</Link></>}
+{role === "ADMIN" && <><Link href="/admin/audit">Audit log</Link></>}
         <Link className="pill-button pill-button-secondary" href="/admin">
           Admin home
         </Link>

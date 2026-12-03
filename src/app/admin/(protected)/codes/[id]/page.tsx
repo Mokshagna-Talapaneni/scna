@@ -1,5 +1,6 @@
 "use client";
 
+import { PatientAccountControls } from "@/components/PatientAccountControls";
 import { formatStudyTime } from "@/lib/study-time";
 import { useAdminSession } from "@/components/AdminSessionContext";
 import { downloadAdminExport } from "@/lib/admin-export";
@@ -211,6 +212,7 @@ export default function PatientCodesPage() {
 
         {error && <p className="form-error">{error}</p>}
         {loading && <p>Loading...</p>}
+        {patient && <PatientAccountControls patient={patient} onStatus={(status) => setPatient((current) => current ? { ...current, status } : current)} />}
         {patient && (
           <div className="info-grid">
             <div className="info-card">

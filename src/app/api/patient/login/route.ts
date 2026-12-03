@@ -1,6 +1,7 @@
+import { normalizePatientId } from "@/lib/patient-id";
 import { readJsonLimited } from "@/lib/request-body";
 import { sessionTimes } from "@/lib/session";
-import { allowLoginIp, allowLoginAccount, clearLoginLock, loginFailure } from "@/lib/login-security";
+import { allowLoginIp, allowLoginAccount, loginFailure } from "@/lib/login-security";
 import { NextRequest, NextResponse } from "next/server";
 import bcrypt from "bcryptjs";
 import { prisma } from "@/lib/db";
@@ -32,7 +33,7 @@ export async function POST(req: NextRequest) {
   try {
   if (!await allowLoginIp(req, "patient")) return loginFailure();
   const body = (await readJsonLimited(req, 4096)) as LoginBody;
-  const patientInput = typeof body.patientId === "string" ? body.patientId.trim() : "";
+  const patientInput = typeof body.patientId === "string" ? normalizePatientId(body.patientId) : "";
   const pin = typeof body.pin === "string" ? body.pin : "";
   const dobInput = parseDateOnly(typeof body.dob === "string" ? body.dob : undefined);
 
@@ -43,6 +44,12 @@ export async function POST(req: NextRequest) {
     where: { patientId: patientInput },
   });
 
+  // Legacy non-SL IDs remain unchanged in storage; reject ambiguous case matches.
+  if (!patient) {
+    const matches = await prisma.patient.findMany({ where: { patientId: { equals: patientInput, mode: "insensitive" } }, take: 2 });
+    if (matches.length > 1) return loginFailure();
+    patient = matches[0] ?? null;
+  }
   if (!patient) {
     const nameParts = patientInput.split(/\s+/).filter(Boolean);
     if (nameParts.length >= 2) {
@@ -65,7 +72,7 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  // Resolve aliases to the canonical ID so name and ID attempts share a lock.
+  // Resolve aliases to the canonical ID so name and ID attempts share the same rate budget.
   if (patient && patientInput.toLowerCase() !== patient.patientId.toLowerCase() &&
       !await allowLoginAccount("patient", patient.patientId)) return loginFailure();
   const pinOk = await bcrypt.compare(pin, patient?.pinHash ?? "$2b$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy");
@@ -114,9 +121,6 @@ export async function POST(req: NextRequest) {
     patientId: patient.patientId,
     ...sessionTimes(),
   });
-
-  await clearLoginLock("patient", patientInput);
-  await clearLoginLock("patient", patient.patientId);
   res.headers.set("Cache-Control", "no-store");
   return res;
   } catch { return loginFailure(); }

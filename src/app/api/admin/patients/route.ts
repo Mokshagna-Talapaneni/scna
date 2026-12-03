@@ -1,10 +1,10 @@
+import { createPatientWithId } from "@/lib/patient-id";
 import { withAdmin, ALL_ADMIN_ROLES } from "@/lib/admin-access";
 import { NextRequest, NextResponse } from "next/server";
 import bcrypt from "bcryptjs";
 import { prisma } from "@/lib/db";
 import { getAdminSessionFromCookies, getAdminSessionFromRequestHeaders } from "@/lib/auth";
 import { parseDate, requirePin, requireString } from "@/lib/validation";
-import { PatientStatus } from "@prisma/client";
 
 async function ensureAdmin(req: NextRequest) {
   const session =
@@ -15,10 +15,6 @@ async function ensureAdmin(req: NextRequest) {
   }
 }
 
-function generatePatientId() {
-  const rand = Math.random().toString(36).slice(2, 8).toUpperCase();
-  return `P-${rand}`;
-}
 
 async function handleGET(req: NextRequest) {
   try {
@@ -55,30 +51,10 @@ async function handlePOST(req: NextRequest) {
     const lastName = requireString(body.lastName, "Last name");
     const dob = parseDate(requireString(body.dob, "Date of birth"), "Date of birth");
     const pin = requirePin(requireString(body.pin, "PIN"));
-    const providedPatientId = typeof body.patientId === "string" ? body.patientId.trim() : "";
-    const patientId = providedPatientId || generatePatientId();
 
     const pinHash = await bcrypt.hash(pin, 10);
 
-    const created = await prisma.patient.create({
-      data: {
-        patientId,
-        firstName,
-        lastName,
-        dob,
-        pinHash,
-        status: PatientStatus.ACTIVE,
-      },
-      select: {
-        id: true,
-        patientId: true,
-        firstName: true,
-        lastName: true,
-        dob: true,
-        status: true,
-        createdAt: true,
-      },
-    });
+    const created = await createPatientWithId({ firstName, lastName, dob, pinHash });
 
     return NextResponse.json({ patient: created });
   } catch (err) {
@@ -90,7 +66,7 @@ async function handlePOST(req: NextRequest) {
       return NextResponse.json({ error: msg }, { status: 400 });
     }
     if (msg?.includes("Unique constraint") || msg?.includes("unique")) {
-      return NextResponse.json({ error: "Patient ID already exists. Choose another." }, { status: 409 });
+      return NextResponse.json({ error: "Unable to allocate a Patient ID. Please contact an administrator." }, { status: 409 });
     }
     console.error("POST /api/admin/patients error", err);
     return NextResponse.json({ error: "Unable to create patient." }, { status: 500 });

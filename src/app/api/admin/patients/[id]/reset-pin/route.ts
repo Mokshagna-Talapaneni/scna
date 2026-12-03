@@ -3,7 +3,6 @@ import { NextRequest, NextResponse } from "next/server";
 import bcrypt from "bcryptjs";
 import { prisma } from "@/lib/db";
 import { getAdminSessionFromCookies, getAdminSessionFromRequestHeaders } from "@/lib/auth";
-import { requirePin, requireString } from "@/lib/validation";
 
 async function ensureAdmin(req: NextRequest) {
   const session = getAdminSessionFromCookies(req.cookies) || getAdminSessionFromRequestHeaders(req.headers);
@@ -15,7 +14,8 @@ async function handlePOST(req: NextRequest, { params }: { params: Promise<{ id: 
     await ensureAdmin(req);
     const { id } = await params;
     const body = await req.json().catch(() => ({}));
-    const pin = requirePin(requireString(body.pin, "PIN"));
+    if (typeof body?.pin !== "string" || !/^[0-9]{4}$/.test(body.pin)) return NextResponse.json({ error: "PIN must be 4 digits" }, { status: 400 });
+    const pin = body.pin;
     const pinHash = await bcrypt.hash(pin, 10);
 
     const updated = await prisma.patient.update({
@@ -41,4 +41,4 @@ async function handlePOST(req: NextRequest, { params }: { params: Promise<{ id: 
   }
 }
 
-export const POST = withAdmin(ALL_ADMIN_ROLES, "EDIT", handlePOST);
+export const POST = withAdmin(ALL_ADMIN_ROLES, "RESET_PIN", handlePOST);

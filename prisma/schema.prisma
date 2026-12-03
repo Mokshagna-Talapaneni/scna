@@ -310,13 +310,15 @@ model AuditLog {
 }
 
 // Shared by all Vercel instances. Keys are HMACs, never plaintext credentials/IPs.
-model LoginThrottle {
-  key         String   @id
-  attempts    Int      @default(0)
+model LoginRateLimit {
+  key String @id
+  requests Int @default(0)
   windowStart DateTime @default(now())
-  lockedUntil DateTime?
+}
 
-  @@index([lockedUntil])
+model IdCounter {
+  name String @id
+  value Int
 }
 
 model ConsentRecord {

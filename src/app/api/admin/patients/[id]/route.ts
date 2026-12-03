@@ -20,12 +20,7 @@ async function handlePATCH(req: NextRequest, { params }: { params: Promise<{ id:
     if (body.firstName !== undefined) data.firstName = requireString(body.firstName, "First name");
     if (body.lastName !== undefined) data.lastName = requireString(body.lastName, "Last name");
     if (body.dob !== undefined) data.dob = parseDate(requireString(body.dob, "Date of birth"), "Date of birth");
-    if (body.status !== undefined) {
-      if (!Object.values(PatientStatus).includes(body.status)) {
-        throw new Error("Invalid status");
-      }
-      data.status = body.status;
-    }
+    if (body.status !== undefined) return NextResponse.json({ error: "Use the patient status action." }, { status: 400 });
 
     const updated = await prisma.patient.update({
       where: { id: patientId },

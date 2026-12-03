@@ -5,7 +5,7 @@ import { prisma } from "@/lib/db";
 import { setAdminSessionCookie } from "@/lib/auth";
 import { requireRole } from "@/lib/admin-access";
 import { sessionTimes } from "@/lib/session";
-import { allowLoginIp, allowLoginAccount, clearLoginLock, loginFailure } from "@/lib/login-security";
+import { allowLoginIp, allowLoginAccount, loginFailure } from "@/lib/login-security";
 
 // Public credential exchange is the only admin endpoint without a session gate.
 // Initial accounts are provisioned explicitly; login never creates an account.
@@ -24,7 +24,6 @@ export async function POST(req: NextRequest) {
     const session = await requireRole(undefined, {
       adminRecordId: admin.id, email: admin.email, role: admin.role, ...sessionTimes(),
     });
-    await clearLoginLock("admin", email);
     const res = NextResponse.json({ ok: true }, { headers: { "Cache-Control": "no-store" } });
     setAdminSessionCookie(res, session);
     return res;
