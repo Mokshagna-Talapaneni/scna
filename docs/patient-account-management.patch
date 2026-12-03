@@ -1,0 +1,696 @@
+diff --git a/prisma/migrations/20261203120000_patient_accounts/migration.sql b/prisma/migrations/20261203120000_patient_accounts/migration.sql
+--- /dev/null
++++ b/prisma/migrations/20261203120000_patient_accounts/migration.sql
+@@ -0,0 +1,15 @@
++BEGIN;
++-- Retire account-lock state; rate-limit usage starts with a fresh fixed window.
++DROP TABLE "LoginThrottle";
++CREATE TABLE "LoginRateLimit" (
++ "key" TEXT NOT NULL PRIMARY KEY, "requests" INTEGER NOT NULL DEFAULT 0,
++ "windowStart" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
++);
++CREATE TABLE "IdCounter" ("name" TEXT NOT NULL PRIMARY KEY, "value" INTEGER NOT NULL);
++-- Lock against simultaneous inserts while determining the starting high-water mark.
++LOCK TABLE "Patient" IN SHARE ROW EXCLUSIVE MODE;
++INSERT INTO "IdCounter" ("name", "value")
++SELECT 'patient', COALESCE(MAX(substring("patientId" FROM 3)::numeric), 0)::integer
++FROM "Patient" WHERE "patientId" ~* '^SL[0-9]+$';
++COMMIT;
++-- Keep Patient.patientId's existing uniqueness constraint and all existing IDs.
+diff --git a/prisma/schema.prisma b/prisma/schema.prisma
+--- a/prisma/schema.prisma
++++ b/prisma/schema.prisma
+@@ -310,13 +310,15 @@
+ }
+ 
+ // Shared by all Vercel instances. Keys are HMACs, never plaintext credentials/IPs.
+-model LoginThrottle {
+-  key         String   @id
+-  attempts    Int      @default(0)
+-  windowStart DateTime @default(now())
+-  lockedUntil DateTime?
++model LoginRateLimit {
++  key String @id
++  requests Int @default(0)
++  windowStart DateTime @default(now())
++}
+ 
+-  @@index([lockedUntil])
++model IdCounter {
++  name String @id
++  value Int
+ }
+ 
+ model ConsentRecord {
+diff --git a/src/app/admin/(protected)/codes/[id]/page.tsx b/src/app/admin/(protected)/codes/[id]/page.tsx
+--- a/src/app/admin/(protected)/codes/[id]/page.tsx
++++ b/src/app/admin/(protected)/codes/[id]/page.tsx
+@@ -1,5 +1,6 @@
+ "use client";
+ 
++import { PatientAccountControls } from "@/components/PatientAccountControls";
+ import { formatStudyTime } from "@/lib/study-time";
+ import { useAdminSession } from "@/components/AdminSessionContext";
+ import { downloadAdminExport } from "@/lib/admin-export";
+@@ -211,6 +212,7 @@
+ 
+         {error && <p className="form-error">{error}</p>}
+         {loading && <p>Loading...</p>}
++        {patient && <PatientAccountControls patient={patient} onStatus={(status) => setPatient((current) => current ? { ...current, status } : current)} />}
+         {patient && (
+           <div className="info-grid">
+             <div className="info-card">
+diff --git a/src/app/admin/(protected)/codes/page.tsx b/src/app/admin/(protected)/codes/page.tsx
+--- a/src/app/admin/(protected)/codes/page.tsx
++++ b/src/app/admin/(protected)/codes/page.tsx
+@@ -1,5 +1,6 @@
+ "use client";
+ 
++import { CopyPatientId } from "@/components/PatientAccountControls";
+ import { useAdminSession } from "@/components/AdminSessionContext";
+ import { formatStudyTime } from "@/lib/study-time";
+ import { type FormEvent, useEffect, useMemo, useState } from "react";
+@@ -23,7 +24,6 @@
+ };
+ 
+ type CreateForm = {
+-  patientId: string;
+   firstName: string;
+   lastName: string;
+   dob: string;
+@@ -55,8 +55,8 @@
+   const [activitiesError, setActivitiesError] = useState<string | null>(null);
+   const [activitiesLoading, setActivitiesLoading] = useState(false);
+ 
++  const [createdId, setCreatedId] = useState<string | null>(null);
+   const [createForm, setCreateForm] = useState<CreateForm>({
+-    patientId: "",
+     firstName: "",
+     lastName: "",
+     dob: "",
+@@ -152,8 +152,9 @@
+         counts: { available: 0, assigned: 0, used: 0, inactive: 0, total: 0 },
+       };
+       setPatients((prev) => [newPatient, ...prev]);
+-      setCreateForm({ patientId: "", firstName: "", lastName: "", dob: "", pin: "" });
+-      setToast({ type: "success", message: "Patient created." });
++      setCreateForm({ firstName: "", lastName: "", dob: "", pin: "" });
++      setCreatedId(json.patient.patientId);
++      setToast({ type: "success", message: `Patient created: ${json.patient.patientId}` });
+     } catch (err) {
+       setCreateError((err as Error).message);
+     } finally {
+@@ -163,6 +164,7 @@
+ 
+   return (
+     <div className="admin-page-container">
++      {createdId && <p role="status">Patient created: <CopyPatientId patientId={createdId} /></p>}
+       {toast && <Toast type={toast.type} message={toast.message} />}
+       <div className="admin-panel">
+         <h1 className="page-title">Patient Management</h1>
+@@ -172,16 +174,6 @@
+         <form className="stacked-form" onSubmit={createPatient} autoComplete="off">
+           <div className="form-grid-2">
+             <label className="form-label">
+-              Patient ID (optional)
+-              <input
+-                className="form-input"
+-                placeholder="Auto-generate if blank"
+-                value={createForm.patientId}
+-                autoComplete="off"
+-                onChange={(e) => setCreateForm((f) => ({ ...f, patientId: e.target.value }))}
+-              />
+-            </label>
+-            <label className="form-label">
+               Date of Birth
+               <input
+                 type="date"
+diff --git a/src/app/admin/(protected)/security/layout.tsx b/src/app/admin/(protected)/security/layout.tsx
+--- a/src/app/admin/(protected)/security/layout.tsx
++++ /dev/null
+@@ -1,6 +0,0 @@
+-import { requireAdminPage } from "@/lib/admin-access";
+-import type { ReactNode } from "react";
+-export default async function RestrictedLayout({ children }: { children: ReactNode }) {
+-  await requireAdminPage("/admin/security", ["ADMIN"]);
+-  return children;
+-}
+diff --git a/src/app/admin/(protected)/security/page.tsx b/src/app/admin/(protected)/security/page.tsx
+--- a/src/app/admin/(protected)/security/page.tsx
++++ /dev/null
+@@ -1,29 +0,0 @@
+-"use client";
+-import { useState } from "react";
+-export default function SecurityPage() {
+-  const [kind, setKind] = useState("patient");
+-  const [identifier, setIdentifier] = useState("");
+-  const [message, setMessage] = useState("");
+-  const [busy, setBusy] = useState(false);
+-  return <div className="admin-panel"><h1 className="page-title">Unlock account</h1>
+-    <p>Account locks expire after 15 minutes. Unlocking does not bypass the network rate limit.</p>
+-    <form className="stacked-form" onSubmit={async (event) => {
+-      event.preventDefault(); setBusy(true); setMessage("");
+-      try {
+-        const response = await fetch("/api/admin/unlock", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ kind, identifier }) });
+-        const result = await response.json();
+-        setMessage(response.ok ? "✓ Account unlocked." : `⚠ ${result.error}`);
+-      } catch { setMessage("⚠ Unable to unlock account. Try again."); }
+-      finally { setBusy(false); }
+-    }}>
+-      <label className="form-label">Account type<select className="form-input" value={kind} onChange={(e) => setKind(e.target.value)}>
+-        <option value="patient">Patient</option><option value="admin">Admin</option>
+-      </select></label>
+-      <label className="form-label">{kind === "patient" ? "Patient ID" : "Admin email"}
+-        <input className="form-input" value={identifier} onChange={(e) => setIdentifier(e.target.value)} required maxLength={254} />
+-      </label>
+-      <button className="btn btn-primary" disabled={busy}>{busy ? "Unlocking…" : "Unlock"}</button>
+-      <p role="status">{message}</p>
+-    </form>
+-  </div>;
+-}
+diff --git a/src/app/api/admin/login/route.ts b/src/app/api/admin/login/route.ts
+--- a/src/app/api/admin/login/route.ts
++++ b/src/app/api/admin/login/route.ts
+@@ -5,7 +5,7 @@
+ import { setAdminSessionCookie } from "@/lib/auth";
+ import { requireRole } from "@/lib/admin-access";
+ import { sessionTimes } from "@/lib/session";
+-import { allowLoginIp, allowLoginAccount, clearLoginLock, loginFailure } from "@/lib/login-security";
++import { allowLoginIp, allowLoginAccount, loginFailure } from "@/lib/login-security";
+ 
+ // Public credential exchange is the only admin endpoint without a session gate.
+ // Initial accounts are provisioned explicitly; login never creates an account.
+@@ -24,7 +24,6 @@
+     const session = await requireRole(undefined, {
+       adminRecordId: admin.id, email: admin.email, role: admin.role, ...sessionTimes(),
+     });
+-    await clearLoginLock("admin", email);
+     const res = NextResponse.json({ ok: true }, { headers: { "Cache-Control": "no-store" } });
+     setAdminSessionCookie(res, session);
+     return res;
+diff --git a/src/app/api/admin/patients/[id]/reset-pin/route.ts b/src/app/api/admin/patients/[id]/reset-pin/route.ts
+--- a/src/app/api/admin/patients/[id]/reset-pin/route.ts
++++ b/src/app/api/admin/patients/[id]/reset-pin/route.ts
+@@ -3,7 +3,6 @@
+ import bcrypt from "bcryptjs";
+ import { prisma } from "@/lib/db";
+ import { getAdminSessionFromCookies, getAdminSessionFromRequestHeaders } from "@/lib/auth";
+-import { requirePin, requireString } from "@/lib/validation";
+ 
+ async function ensureAdmin(req: NextRequest) {
+   const session = getAdminSessionFromCookies(req.cookies) || getAdminSessionFromRequestHeaders(req.headers);
+@@ -15,7 +14,8 @@
+     await ensureAdmin(req);
+     const { id } = await params;
+     const body = await req.json().catch(() => ({}));
+-    const pin = requirePin(requireString(body.pin, "PIN"));
++    if (typeof body?.pin !== "string" || !/^[0-9]{4}$/.test(body.pin)) return NextResponse.json({ error: "PIN must be 4 digits" }, { status: 400 });
++    const pin = body.pin;
+     const pinHash = await bcrypt.hash(pin, 10);
+ 
+     const updated = await prisma.patient.update({
+@@ -41,4 +41,4 @@
+   }
+ }
+ 
+-export const POST = withAdmin(ALL_ADMIN_ROLES, "EDIT", handlePOST);
++export const POST = withAdmin(ALL_ADMIN_ROLES, "RESET_PIN", handlePOST);
+diff --git a/src/app/api/admin/patients/[id]/route.ts b/src/app/api/admin/patients/[id]/route.ts
+--- a/src/app/api/admin/patients/[id]/route.ts
++++ b/src/app/api/admin/patients/[id]/route.ts
+@@ -20,12 +20,7 @@
+     if (body.firstName !== undefined) data.firstName = requireString(body.firstName, "First name");
+     if (body.lastName !== undefined) data.lastName = requireString(body.lastName, "Last name");
+     if (body.dob !== undefined) data.dob = parseDate(requireString(body.dob, "Date of birth"), "Date of birth");
+-    if (body.status !== undefined) {
+-      if (!Object.values(PatientStatus).includes(body.status)) {
+-        throw new Error("Invalid status");
+-      }
+-      data.status = body.status;
+-    }
++    if (body.status !== undefined) return NextResponse.json({ error: "Use the patient status action." }, { status: 400 });
+ 
+     const updated = await prisma.patient.update({
+       where: { id: patientId },
+diff --git a/src/app/api/admin/patients/[id]/status/route.ts b/src/app/api/admin/patients/[id]/status/route.ts
+--- /dev/null
++++ b/src/app/api/admin/patients/[id]/status/route.ts
+@@ -0,0 +1,15 @@
++import { NextRequest, NextResponse } from "next/server";
++import { withAdmin, ALL_ADMIN_ROLES } from "@/lib/admin-access";
++import { prisma } from "@/lib/db";
++async function handlePATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
++  const { id } = await params;
++  const body = await req.json().catch(() => null);
++  if (!body || !["ACTIVE", "INACTIVE"].includes(body.status) || Object.keys(body).some((key) => key !== "status")) {
++    return NextResponse.json({ error: "Provide ACTIVE or INACTIVE status only." }, { status: 400 });
++  }
++  const patient = await prisma.patient.findUnique({ where: { id }, select: { id: true } });
++  if (!patient) return NextResponse.json({ error: "Patient not found." }, { status: 404 });
++  const updated = await prisma.patient.update({ where: { id }, data: { status: body.status }, select: { id: true, patientId: true, status: true } });
++  return NextResponse.json({ patient: updated });
++}
++export const PATCH = withAdmin(ALL_ADMIN_ROLES, "CHANGE_PATIENT_STATUS", handlePATCH);
+diff --git a/src/app/api/admin/patients/route.ts b/src/app/api/admin/patients/route.ts
+--- a/src/app/api/admin/patients/route.ts
++++ b/src/app/api/admin/patients/route.ts
+@@ -1,10 +1,10 @@
++import { createPatientWithId } from "@/lib/patient-id";
+ import { withAdmin, ALL_ADMIN_ROLES } from "@/lib/admin-access";
+ import { NextRequest, NextResponse } from "next/server";
+ import bcrypt from "bcryptjs";
+ import { prisma } from "@/lib/db";
+ import { getAdminSessionFromCookies, getAdminSessionFromRequestHeaders } from "@/lib/auth";
+ import { parseDate, requirePin, requireString } from "@/lib/validation";
+-import { PatientStatus } from "@prisma/client";
+ 
+ async function ensureAdmin(req: NextRequest) {
+   const session =
+@@ -15,10 +15,6 @@
+   }
+ }
+ 
+-function generatePatientId() {
+-  const rand = Math.random().toString(36).slice(2, 8).toUpperCase();
+-  return `P-${rand}`;
+-}
+ 
+ async function handleGET(req: NextRequest) {
+   try {
+@@ -55,30 +51,10 @@
+     const lastName = requireString(body.lastName, "Last name");
+     const dob = parseDate(requireString(body.dob, "Date of birth"), "Date of birth");
+     const pin = requirePin(requireString(body.pin, "PIN"));
+-    const providedPatientId = typeof body.patientId === "string" ? body.patientId.trim() : "";
+-    const patientId = providedPatientId || generatePatientId();
+ 
+     const pinHash = await bcrypt.hash(pin, 10);
+ 
+-    const created = await prisma.patient.create({
+-      data: {
+-        patientId,
+-        firstName,
+-        lastName,
+-        dob,
+-        pinHash,
+-        status: PatientStatus.ACTIVE,
+-      },
+-      select: {
+-        id: true,
+-        patientId: true,
+-        firstName: true,
+-        lastName: true,
+-        dob: true,
+-        status: true,
+-        createdAt: true,
+-      },
+-    });
++    const created = await createPatientWithId({ firstName, lastName, dob, pinHash });
+ 
+     return NextResponse.json({ patient: created });
+   } catch (err) {
+@@ -90,7 +66,7 @@
+       return NextResponse.json({ error: msg }, { status: 400 });
+     }
+     if (msg?.includes("Unique constraint") || msg?.includes("unique")) {
+-      return NextResponse.json({ error: "Patient ID already exists. Choose another." }, { status: 409 });
++      return NextResponse.json({ error: "Unable to allocate a Patient ID. Please contact an administrator." }, { status: 409 });
+     }
+     console.error("POST /api/admin/patients error", err);
+     return NextResponse.json({ error: "Unable to create patient." }, { status: 500 });
+diff --git a/src/app/api/admin/unlock/route.ts b/src/app/api/admin/unlock/route.ts
+--- a/src/app/api/admin/unlock/route.ts
++++ /dev/null
+@@ -1,24 +0,0 @@
+-import { NextRequest, NextResponse } from "next/server";
+-import { withAdmin, audit, requireRole } from "@/lib/admin-access";
+-import { clearLoginLock } from "@/lib/login-security";
+-import { prisma } from "@/lib/db";
+-async function handlePOST(req: NextRequest) {
+-  const body = await req.json().catch(() => null);
+-  if (typeof body?.identifier !== "string" || body.identifier.length > 254 || !["admin", "patient"].includes(body?.kind)) {
+-    return NextResponse.json({ error: "Choose an account type and enter its ID or email." }, { status: 400 });
+-  }
+-  const identifier = body.identifier.trim();
+-  const account = body.kind === "admin"
+-    ? await prisma.adminUser.findUnique({ where: { email: identifier.toLowerCase() }, select: { id: true } })
+-    : await prisma.patient.findUnique({ where: { patientId: identifier }, select: { id: true, firstName: true, lastName: true } });
+-  if (!account) return NextResponse.json({ error: "Account not found." }, { status: 404 });
+-  const actor = await requireRole(["ADMIN"]);
+-  await audit(actor, "UNLOCK_REQUESTED", `${body.kind}:${account.id}`);
+-  await clearLoginLock(body.kind, identifier);
+-  if ("firstName" in account && "lastName" in account && account.firstName && account.lastName) {
+-    await clearLoginLock("patient", `${account.firstName} ${account.lastName}`);
+-  }
+-  await audit(actor, "UNLOCK", `${body.kind}:${account.id}`);
+-  return NextResponse.json({ ok: true });
+-}
+-export const POST = withAdmin(["ADMIN"], "UNLOCK", handlePOST);
+diff --git a/src/app/api/patient/login/route.ts b/src/app/api/patient/login/route.ts
+--- a/src/app/api/patient/login/route.ts
++++ b/src/app/api/patient/login/route.ts
+@@ -1,6 +1,7 @@
++import { normalizePatientId } from "@/lib/patient-id";
+ import { readJsonLimited } from "@/lib/request-body";
+ import { sessionTimes } from "@/lib/session";
+-import { allowLoginIp, allowLoginAccount, clearLoginLock, loginFailure } from "@/lib/login-security";
++import { allowLoginIp, allowLoginAccount, loginFailure } from "@/lib/login-security";
+ import { NextRequest, NextResponse } from "next/server";
+ import bcrypt from "bcryptjs";
+ import { prisma } from "@/lib/db";
+@@ -32,7 +33,7 @@
+   try {
+   if (!await allowLoginIp(req, "patient")) return loginFailure();
+   const body = (await readJsonLimited(req, 4096)) as LoginBody;
+-  const patientInput = typeof body.patientId === "string" ? body.patientId.trim() : "";
++  const patientInput = typeof body.patientId === "string" ? normalizePatientId(body.patientId) : "";
+   const pin = typeof body.pin === "string" ? body.pin : "";
+   const dobInput = parseDateOnly(typeof body.dob === "string" ? body.dob : undefined);
+ 
+@@ -43,7 +44,13 @@
+     where: { patientId: patientInput },
+   });
+ 
++  // Legacy non-SL IDs remain unchanged in storage; reject ambiguous case matches.
+   if (!patient) {
++    const matches = await prisma.patient.findMany({ where: { patientId: { equals: patientInput, mode: "insensitive" } }, take: 2 });
++    if (matches.length > 1) return loginFailure();
++    patient = matches[0] ?? null;
++  }
++  if (!patient) {
+     const nameParts = patientInput.split(/\s+/).filter(Boolean);
+     if (nameParts.length >= 2) {
+       const [firstName, ...rest] = nameParts;
+@@ -65,7 +72,7 @@
+     }
+   }
+ 
+-  // Resolve aliases to the canonical ID so name and ID attempts share a lock.
++  // Resolve aliases to the canonical ID so name and ID attempts share the same rate budget.
+   if (patient && patientInput.toLowerCase() !== patient.patientId.toLowerCase() &&
+       !await allowLoginAccount("patient", patient.patientId)) return loginFailure();
+   const pinOk = await bcrypt.compare(pin, patient?.pinHash ?? "$2b$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy");
+@@ -114,9 +121,6 @@
+     patientId: patient.patientId,
+     ...sessionTimes(),
+   });
+-
+-  await clearLoginLock("patient", patientInput);
+-  await clearLoginLock("patient", patient.patientId);
+   res.headers.set("Cache-Control", "no-store");
+   return res;
+   } catch { return loginFailure(); }
+diff --git a/src/app/login/page.tsx b/src/app/login/page.tsx
+--- a/src/app/login/page.tsx
++++ b/src/app/login/page.tsx
+@@ -60,7 +60,7 @@
+           <input
+             id="patientId"
+             className="form-input"
+-            placeholder="Enter your ID or full name"
++            placeholder="Enter your Patient ID (e.g., SL01)"
+             {...register("patientId", { required: true })}
+           />
+         </div>
+diff --git a/src/components/AdminLogoutBar.tsx b/src/components/AdminLogoutBar.tsx
+--- a/src/components/AdminLogoutBar.tsx
++++ b/src/components/AdminLogoutBar.tsx
+@@ -28,7 +28,7 @@
+         <span>Admin</span>
+       </div>
+       <div className="admin-logout-links">
+-{role === "ADMIN" && <><Link href="/admin/audit">Audit log</Link><Link href="/admin/security">Unlock account</Link></>}
++{role === "ADMIN" && <><Link href="/admin/audit">Audit log</Link></>}
+         <Link className="pill-button pill-button-secondary" href="/admin">
+           Admin home
+         </Link>
+diff --git a/src/components/PatientAccountControls.tsx b/src/components/PatientAccountControls.tsx
+--- /dev/null
++++ b/src/components/PatientAccountControls.tsx
+@@ -0,0 +1,56 @@
++"use client";
++import { useRef, useState } from "react";
++export function CopyPatientId({ patientId }: { patientId: string }) {
++  const [message, setMessage] = useState("");
++  return <span><strong style={{ fontSize: "1.4rem" }}>{patientId}</strong>{" "}
++    <button type="button" className="btn btn-outline" onClick={async () => {
++      try { await navigator.clipboard.writeText(patientId); setMessage("✓ Copied"); }
++      catch { setMessage("Copy unavailable. Select the Patient ID above to copy it."); }
++    }}>Copy Patient ID</button> <span role="status">{message}</span></span>;
++}
++export function PatientAccountControls({ patient, onStatus }: {
++  patient: { id: string; patientId: string; status: "ACTIVE" | "INACTIVE" }; onStatus: (status: "ACTIVE" | "INACTIVE") => void;
++}) {
++  const dialog = useRef<HTMLDialogElement>(null);
++  const [action, setAction] = useState<"pin" | "status">("pin");
++  const [pin, setPin] = useState("");
++  const [confirming, setConfirming] = useState(false);
++  const [busy, setBusy] = useState(false);
++  const [error, setError] = useState("");
++  const [message, setMessage] = useState("");
++  const nextStatus = patient.status === "ACTIVE" ? "INACTIVE" : "ACTIVE";
++  const open = (value: "pin" | "status") => { setAction(value); setPin(""); setError(""); setConfirming(value === "status"); dialog.current?.showModal(); };
++  const close = () => { dialog.current?.close(); setPin(""); };
++  return <section aria-label="Patient account">
++    <p>Patient ID: <CopyPatientId patientId={patient.patientId} /></p>
++    <p>Status: {patient.status}</p>
++    <div className="button-row"><button className="btn btn-primary" onClick={() => open("pin")}>Reset PIN</button>
++      <button className="btn btn-outline" onClick={() => open("status")}>{patient.status === "ACTIVE" ? "Deactivate" : "Reactivate"}</button></div>
++    <p role="status">{message}</p>
++    <dialog ref={dialog} aria-labelledby="account-dialog-title" onCancel={(e) => { if (busy) e.preventDefault(); else setPin(""); }}>
++      <h2 id="account-dialog-title">{action === "pin" ? "Reset PIN" : patient.status === "ACTIVE" ? "Deactivate patient" : "Reactivate patient"}</h2>
++      <p>Patient ID: <strong>{patient.patientId}</strong></p>
++      <form onSubmit={async (event) => {
++        event.preventDefault();
++        if (action === "pin" && !confirming) { if (/^\d{4}$/.test(pin)) setConfirming(true); return; }
++        setBusy(true); setError("");
++        try {
++          const response = await fetch(`/api/admin/patients/${patient.id}/${action === "pin" ? "reset-pin" : "status"}`, {
++            method: action === "pin" ? "POST" : "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(action === "pin" ? { pin } : { status: nextStatus }),
++          });
++          const result = await response.json(); if (!response.ok) throw new Error(result.error || "Unable to update account.");
++          if (action === "status") onStatus(result.patient.status);
++          setMessage(action === "pin" ? `✓ PIN reset for Patient ID ${result.patientId}.` : `✓ Patient ID ${result.patient.patientId} is now ${result.patient.status}.`);
++          close();
++        } catch (error) { setError((error as Error).message); }
++        finally { setBusy(false); }
++      }}>
++        {action === "pin" && !confirming ? <label>New 4-digit PIN<input type="password" inputMode="numeric" pattern="[0-9]{4}" minLength={4} maxLength={4} autoComplete="new-password" value={pin} onChange={(e) => setPin(e.target.value)} required /></label>
++          : <p>{action === "pin" ? "Confirm replacing this patient's PIN?" : `Confirm changing this patient to ${nextStatus}?`}</p>}
++        {error && <p role="alert">⚠ {error}</p>}
++        <div className="button-row"><button type="button" disabled={busy} onClick={close}>Cancel</button>
++          <button type="submit" disabled={busy || (action === "pin" && !/^\d{4}$/.test(pin))}>{busy ? "Saving…" : confirming ? "Confirm" : "Continue"}</button></div>
++      </form>
++    </dialog>
++  </section>;
++}
+diff --git a/src/lib/login-security.ts b/src/lib/login-security.ts
+--- a/src/lib/login-security.ts
++++ b/src/lib/login-security.ts
+@@ -1,49 +1,32 @@
+ import { createHmac } from "crypto";
+ import { NextRequest, NextResponse } from "next/server";
+ import { prisma } from "./db";
+-
+-export const LOGIN_ERROR = "Unable to sign in. Check your details or try again later.";
++export const LOGIN_ERROR = "Invalid credentials";
+ export function loginFailure() {
+   return NextResponse.json({ error: LOGIN_ERROR }, { status: 401, headers: { "Cache-Control": "no-store" } });
+ }
+ export function throttleKey(scope: string, identifier: string) {
+   const secret = process.env.AUTH_SECRET;
+   if (!secret) throw new Error("Authentication unavailable");
+-  return createHmac("sha256", secret).update(`${scope}:${identifier.trim().toLowerCase()}`).digest("hex");
++  return createHmac("sha256", secret).update(`${scope}:${identifier.trim().toUpperCase()}`).digest("hex");
+ }
+-
+-// A single atomic PostgreSQL UPSERT reserves each attempt, even across instances.
+-// Five account attempts / 15 minutes; 30 IP attempts / 15 minutes. Lockouts expire.
+-async function reserve(key: string, limit: number) {
+-  const rows = await prisma.$queryRaw<{ attempts: number; lockedUntil: Date | null }[]>`
+-    INSERT INTO "LoginThrottle" ("key", "attempts", "windowStart", "lockedUntil")
+-    VALUES (${key}, 1, CURRENT_TIMESTAMP, NULL)
++// Counts every request, successful or not. A fixed window expires automatically;
++// rejected requests never extend it and there is no account lock state.
++async function reserve(key: string) {
++  const rows = await prisma.$queryRaw<{ requests: number }[]>`
++    INSERT INTO "LoginRateLimit" ("key", "requests", "windowStart") VALUES (${key}, 1, CURRENT_TIMESTAMP)
+     ON CONFLICT ("key") DO UPDATE SET
+-      "attempts" = CASE
+-        WHEN "LoginThrottle"."windowStart" <= CURRENT_TIMESTAMP - INTERVAL '15 minutes'
+-          AND ("LoginThrottle"."lockedUntil" IS NULL OR "LoginThrottle"."lockedUntil" <= CURRENT_TIMESTAMP) THEN 1
+-        WHEN "LoginThrottle"."lockedUntil" > CURRENT_TIMESTAMP THEN "LoginThrottle"."attempts"
+-        ELSE "LoginThrottle"."attempts" + 1 END,
+-      "windowStart" = CASE
+-        WHEN "LoginThrottle"."windowStart" <= CURRENT_TIMESTAMP - INTERVAL '15 minutes'
+-          AND ("LoginThrottle"."lockedUntil" IS NULL OR "LoginThrottle"."lockedUntil" <= CURRENT_TIMESTAMP)
+-          THEN CURRENT_TIMESTAMP ELSE "LoginThrottle"."windowStart" END,
+-      "lockedUntil" = CASE
+-        WHEN "LoginThrottle"."lockedUntil" > CURRENT_TIMESTAMP THEN "LoginThrottle"."lockedUntil"
+-        WHEN "LoginThrottle"."windowStart" <= CURRENT_TIMESTAMP - INTERVAL '15 minutes' THEN NULL
+-        WHEN "LoginThrottle"."attempts" >= ${limit} THEN CURRENT_TIMESTAMP + INTERVAL '15 minutes'
+-        ELSE NULL END
+-    RETURNING "attempts", "lockedUntil"`;
+-  return rows[0].attempts <= limit && !rows[0].lockedUntil;
++      "requests" = CASE WHEN "LoginRateLimit"."windowStart" <= CURRENT_TIMESTAMP - INTERVAL '15 minutes'
++        THEN 1 ELSE LEAST("LoginRateLimit"."requests" + 1, 11) END,
++      "windowStart" = CASE WHEN "LoginRateLimit"."windowStart" <= CURRENT_TIMESTAMP - INTERVAL '15 minutes'
++        THEN CURRENT_TIMESTAMP ELSE "LoginRateLimit"."windowStart" END
++    RETURNING "requests"`;
++  return rows[0].requests <= 10;
+ }
+ export async function allowLoginIp(req: NextRequest, kind: "admin" | "patient") {
+-  // Vercel overwrites this header. Do not trust arbitrary X-Forwarded-For headers.
+   const ip = process.env.VERCEL === "1" ? req.headers.get("x-vercel-forwarded-for")?.split(",")[0]?.trim() : "local";
+-  return reserve(throttleKey(`${kind}:ip`, ip || "unknown"), 30);
++  return reserve(throttleKey(`${kind}:ip`, ip || "unknown"));
+ }
+ export async function allowLoginAccount(kind: "admin" | "patient", identifier: string) {
+-  return reserve(throttleKey(`${kind}:account`, identifier), 5);
++  return reserve(throttleKey(`${kind}:identity`, identifier));
+ }
+-export async function clearLoginLock(kind: "admin" | "patient", identifier: string) {
+-  await prisma.loginThrottle.deleteMany({ where: { key: throttleKey(`${kind}:account`, identifier) } });
+-}
+diff --git a/src/lib/patient-id.ts b/src/lib/patient-id.ts
+--- /dev/null
++++ b/src/lib/patient-id.ts
+@@ -0,0 +1,14 @@
++import { prisma } from "./db";
++export function formatPatientId(value: number) {
++  if (!Number.isSafeInteger(value) || value < 1) throw new Error("Invalid patient counter");
++  return `SL${String(value).padStart(2, "0")}`;
++}
++export function normalizePatientId(value: string) { return value.trim().toUpperCase(); }
++export async function createPatientWithId(data: { firstName: string; lastName: string; dob: Date; pinHash: string }) {
++  return prisma.$transaction(async (tx) => {
++    // Migration creates the durable row. Never recreate/reset it during account creation.
++    const counter = await tx.idCounter.update({ where: { name: "patient" }, data: { value: { increment: 1 } } });
++    return tx.patient.create({ data: { ...data, patientId: formatPatientId(counter.value), status: "ACTIVE" },
++      select: { id: true, patientId: true, firstName: true, lastName: true, dob: true, status: true, createdAt: true } });
++  });
++}
+diff --git a/tests/patient-accounts.test.cjs b/tests/patient-accounts.test.cjs
+--- /dev/null
++++ b/tests/patient-accounts.test.cjs
+@@ -0,0 +1,60 @@
++/* eslint-disable @typescript-eslint/no-require-imports */
++const {test}=require('node:test'); const assert=require('node:assert/strict');
++const {NextRequest}=require('next/server'); const {load}=require('./load-ts.cjs');
++const req=(url,body,method='POST')=>new NextRequest('https://example.test'+url,{method,body:JSON.stringify(body)});
++const ids=load('src/lib/patient-id.ts',{'src/lib/db.ts':{prisma:{}}});
++test('Patient ID formatting',()=>{for(const [n,id] of [[1,'SL01'],[9,'SL09'],[99,'SL99'],[100,'SL100']])assert.equal(ids.formatPatientId(n),id);});
++test('concurrent creation uses atomic increments in the creation transaction',async()=>{
++ let counter=0;const created=[];const tx={idCounter:{update:async({data})=>{assert.deepEqual(data,{value:{increment:1}});return {value:++counter};}},patient:{create:async({data})=>{created.push(data.patientId);return data;}}};
++ const {createPatientWithId}=load('src/lib/patient-id.ts',{'src/lib/db.ts':{prisma:{$transaction:async fn=>fn(tx)}}});
++ const fake={firstName:'Fake',lastName:'Person',dob:new Date('1990-01-01'),pinHash:'fake-hash'};
++ await Promise.all([createPatientWithId(fake),createPatientWithId(fake)]);assert.deepEqual(created,['SL01','SL02']);
++ // Deleting records does not reset the independently retained counter.
++ created.splice(0);assert.equal((await createPatientWithId(fake)).patientId,'SL03');
++});
++function adminMocks(role){const session=role?{adminRecordId:'fake-admin',email:'fake@example.test',role,iat:Math.floor(Date.now()/1000)-1,exp:Math.floor(Date.now()/1000)+300}:null;
++ return {'src/lib/auth.ts':{getAdminSessionFromCookies:()=>session,getAdminSessionFromRequestHeaders:()=>session},'src/lib/db.ts':{prisma:{adminUser:{findUnique:async()=>session},auditLog:{create:async()=>{}},patient:{update:async()=>({id:'fake',patientId:'SL01'})}}},'bcryptjs':{hash:async()=> 'fake-hash'}};
++}
++for(const role of ['ADMIN','SUB_ADMIN',null])test(`Reset PIN permissions: ${role}`,async()=>{
++ const route=load('src/app/api/admin/patients/[id]/reset-pin/route.ts',adminMocks(role));
++ const response=await route.POST(req('/api/admin/patients/fake/reset-pin',{pin:'0123'}),{params:Promise.resolve({id:'fake'})});
++ assert.equal(response.status,role?200:401);if(role)assert.equal((await response.json()).patientId,'SL01');
++});
++test('Reset PIN rejects every non-four-digit input',async()=>{
++ const route=load('src/app/api/admin/patients/[id]/reset-pin/route.ts',adminMocks('SUB_ADMIN'));
++ for(const pin of ['', '123','12345','abcd',' 1234 ',1234,null])assert.equal((await route.POST(req('/api/admin/patients/fake/reset-pin',{pin}),{params:Promise.resolve({id:'fake'})})).status,400);
++});
++test('patient login normalizes lowercase/padding and rejects inactive accounts',async()=>{
++ for(const status of ['ACTIVE','INACTIVE']){
++ let lookedUp;
++ const route=load('src/app/api/patient/login/route.ts',{
++ 'src/lib/db.ts':{prisma:{patient:{findUnique:async({where})=>{lookedUp=where.patientId;return {id:'fake',patientId:'SL01',status,dob:new Date('1990-01-01'),pinHash:'fake'};},update:async()=>{}},patientActivity:{create:async()=>{}}}},
++ 'src/lib/login-security.ts':{allowLoginIp:async()=>true,allowLoginAccount:async()=>true,loginFailure:()=>Response.json({error:'Invalid credentials'},{status:401})},
++ 'src/lib/patientCode.ts':{ensureTodayCodeForPatient:async()=>({id:'fake-session',status:'ACTIVE',code:{code:'FAKE'}})},
++ 'src/lib/auth.ts':{setPatientSessionCookie:()=>{}},'bcryptjs':{compare:async()=>true},
++ });
++ const response=await route.POST(req('/api/patient/login',{patientId:'  sl01  ',dob:'1990-01-01',pin:'0123'}));
++ assert.equal(lookedUp,'SL01');assert.equal(response.status,status==='ACTIVE'?200:401);
++ }
++});
++test('fixed-window limit admits ten requests and returns the generic error',async()=>{
++ let requests=0;const security=load('src/lib/login-security.ts',{'src/lib/db.ts':{prisma:{$queryRaw:async(strings)=>{
++ const sql=strings.join('?');assert.doesNotMatch(sql,/lockedUntil/);return [{requests:++requests}];}}}});
++ process.env.AUTH_SECRET='fake-test-secret';for(let n=1;n<=11;n++)assert.equal(await security.allowLoginAccount('patient','SL01'),n<=10);
++ assert.deepEqual(await security.loginFailure().json(),{error:'Invalid credentials'});
++});
++for(const role of ['ADMIN','SUB_ADMIN',null])test(`Active-status action permissions: ${role}`,async()=>{
++ const mocks=adminMocks(role);mocks['src/lib/db.ts'].prisma.patient.findUnique=async()=>({id:'fake'});
++ mocks['src/lib/db.ts'].prisma.patient.update=async({data})=>({id:'fake',patientId:'SL01',status:data.status});
++ const route=load('src/app/api/admin/patients/[id]/status/route.ts',mocks);
++ const context={params:Promise.resolve({id:'fake'})};
++ assert.equal((await route.PATCH(req('/api/admin/patients/fake/status',{status:'INACTIVE'},'PATCH'),context)).status,role?200:401);
++ if(role)assert.equal((await route.PATCH(req('/api/admin/patients/fake/status',{status:'ACTIVE',dob:'forged'},'PATCH'),context)).status,400);
++});
++test('creation ignores a client-supplied Patient ID',async()=>{
++ let received;const mocks=adminMocks('SUB_ADMIN');
++ mocks['src/lib/patient-id.ts']={createPatientWithId:async(data)=>{received=data;return {id:'fake',patientId:'SL01'};}};
++ const route=load('src/app/api/admin/patients/route.ts',mocks);
++ const response=await route.POST(req('/api/admin/patients',{patientId:'FORGED',firstName:'Fake',lastName:'Person',dob:'1990-01-01',pin:'0123'}),{});
++ assert.equal(response.status,200);assert.equal(received.patientId,undefined);assert.equal((await response.json()).patient.patientId,'SL01');
++});
+diff --git a/tests/phase1-security.test.cjs b/tests/phase1-security.test.cjs
+--- a/tests/phase1-security.test.cjs
++++ b/tests/phase1-security.test.cjs
+@@ -84,7 +84,7 @@
+   ["admins/route.ts", "POST"], ["admins/route.ts", "GET"], ["admins/[id]/route.ts", "DELETE"],
+   ["admins/[id]/route.ts", "PATCH"], ["contact-settings/route.ts", "PUT"], ["knowledge/route.ts", "POST"],
+   ["knowledge/upload/route.ts", "POST"], ["patients/[id]/route.ts", "PATCH"], ["codes/[id]/route.ts", "PATCH"],
+-  ["audit/route.ts", "GET"], ["unlock/route.ts", "POST"],
++  ["audit/route.ts", "GET"],
+ ]) test(`SUB_ADMIN forbidden: ${method} ${file}`, async () => {
+   const route = load(`src/app/api/admin/${file}`, mocks(admin("SUB_ADMIN")).modules);
+   assert.equal((await route[method](request("/api/admin/test", method), { params: Promise.resolve({ id: "fake" }) })).status, 403);
+@@ -210,14 +210,14 @@
+   assert.ok(fixture.events.some((e) => e.action === "DOWNLOAD"));
+ });
+ 
+-test("admin login failures have identical status/body, including lockout and malformed input", async () => {
++test("admin login failures have identical status/body, including rate limiting and malformed input", async () => {
+   const results = [];
+-  for (const scenario of ["missing", "unknown", "wrong", "locked", "ip-blocked", "bad-json"]) {
++  for (const scenario of ["missing", "unknown", "wrong", "limited", "ip-blocked", "bad-json"]) {
+     const route = load("src/app/api/admin/login/route.ts", {
+       "src/lib/db.ts": { prisma: { adminUser: { findUnique: async () => scenario === "unknown" ? null : { ...admin(), id: "fake-admin", passwordHash: "fake-hash" } } } },
+       "bcryptjs": { compare: async () => false },
+       "src/lib/login-security.ts": {
+-        allowLoginIp: async () => scenario !== "ip-blocked", allowLoginAccount: async () => scenario !== "locked",
++        allowLoginIp: async () => scenario !== "ip-blocked", allowLoginAccount: async () => scenario !== "limited",
+         loginFailure: () => Response.json({ error: "Unable to sign in. Check your details or try again later." }, { status: 401 }),
+       },
+     });
+@@ -229,9 +229,9 @@
+   for (const result of results) assert.deepEqual(result, results[0]);
+   assert.equal(results[0][0], 401);
+ });
+-test("patient login failures are generic for missing, unknown, inactive, DOB, PIN and lockout", async () => {
++test("patient login failures are generic for missing, unknown, inactive, DOB, PIN and rate limiting", async () => {
+   const results = [];
+-  for (const scenario of ["missing", "unknown", "inactive", "dob", "pin", "locked"]) {
++  for (const scenario of ["missing", "unknown", "inactive", "dob", "pin", "limited"]) {
+     const route = load("src/app/api/patient/login/route.ts", {
+       "src/lib/db.ts": { prisma: { patient: { findUnique: async () => scenario === "unknown" ? null : {
+         id: "fake", patientId: "FAKE-001", status: scenario === "inactive" ? "INACTIVE" : "ACTIVE", dob: new Date("1990-01-01"), pinHash: "fake-hash",
+@@ -239,7 +239,7 @@
+       "bcryptjs": { compare: async () => scenario !== "pin" },
+       "src/lib/patientCode.ts": {},
+       "src/lib/login-security.ts": {
+-        allowLoginIp: async () => true, allowLoginAccount: async () => scenario !== "locked",
++        allowLoginIp: async () => true, allowLoginAccount: async () => scenario !== "limited",
+         loginFailure: () => Response.json({ error: "Unable to sign in. Check your details or try again later." }, { status: 401 }),
+       },
+     });
+@@ -254,7 +254,7 @@
+ test("login throttle uses atomic shared storage and ignores untrusted forwarded IP headers", async () => {
+   const keys = [];
+   const security = load("src/lib/login-security.ts", { "src/lib/db.ts": { prisma: {
+-    $queryRaw: async (strings, key) => { keys.push(key); assert.match(strings.join("?"), /ON CONFLICT/); return [{ attempts: 1, lockedUntil: null }]; },
++    $queryRaw: async (strings, key) => { keys.push(key); assert.match(strings.join("?"), /ON CONFLICT/); return [{ requests: 1 }]; },
+   } } });
+   const old = process.env.VERCEL; delete process.env.VERCEL;
+   try {

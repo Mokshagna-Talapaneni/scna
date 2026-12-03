@@ -1,5 +1,6 @@
 "use client";
 
+import { CopyPatientId } from "@/components/PatientAccountControls";
 import { useAdminSession } from "@/components/AdminSessionContext";
 import { formatStudyTime } from "@/lib/study-time";
 import { type FormEvent, useEffect, useMemo, useState } from "react";
@@ -23,7 +24,6 @@ type PatientSummary = {
 };
 
 type CreateForm = {
-  patientId: string;
   firstName: string;
   lastName: string;
   dob: string;
@@ -55,8 +55,8 @@ export default function PatientsPage() {
   const [activitiesError, setActivitiesError] = useState<string | null>(null);
   const [activitiesLoading, setActivitiesLoading] = useState(false);
 
+  const [createdId, setCreatedId] = useState<string | null>(null);
   const [createForm, setCreateForm] = useState<CreateForm>({
-    patientId: "",
     firstName: "",
     lastName: "",
     dob: "",
@@ -152,8 +152,9 @@ export default function PatientsPage() {
         counts: { available: 0, assigned: 0, used: 0, inactive: 0, total: 0 },
       };
       setPatients((prev) => [newPatient, ...prev]);
-      setCreateForm({ patientId: "", firstName: "", lastName: "", dob: "", pin: "" });
-      setToast({ type: "success", message: "Patient created." });
+      setCreateForm({ firstName: "", lastName: "", dob: "", pin: "" });
+      setCreatedId(json.patient.patientId);
+      setToast({ type: "success", message: `Patient created: ${json.patient.patientId}` });
     } catch (err) {
       setCreateError((err as Error).message);
     } finally {
@@ -163,6 +164,7 @@ export default function PatientsPage() {
 
   return (
     <div className="admin-page-container">
+      {createdId && <p role="status">Patient created: <CopyPatientId patientId={createdId} /></p>}
       {toast && <Toast type={toast.type} message={toast.message} />}
       <div className="admin-panel">
         <h1 className="page-title">Patient Management</h1>
@@ -171,16 +173,6 @@ export default function PatientsPage() {
         <h2 className="section-title">Create Patient</h2>
         <form className="stacked-form" onSubmit={createPatient} autoComplete="off">
           <div className="form-grid-2">
-            <label className="form-label">
-              Patient ID (optional)
-              <input
-                className="form-input"
-                placeholder="Auto-generate if blank"
-                value={createForm.patientId}
-                autoComplete="off"
-                onChange={(e) => setCreateForm((f) => ({ ...f, patientId: e.target.value }))}
-              />
-            </label>
             <label className="form-label">
               Date of Birth
               <input

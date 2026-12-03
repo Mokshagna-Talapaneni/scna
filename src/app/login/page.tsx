@@ -60,7 +60,7 @@ export default function LoginPage() {
           <input
             id="patientId"
             className="form-input"
-            placeholder="Enter your ID or full name"
+            placeholder="Enter your Patient ID (e.g., SL01)"
             {...register("patientId", { required: true })}
           />
         </div>

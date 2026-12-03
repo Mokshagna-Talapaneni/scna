@@ -84,7 +84,7 @@ for (const [file, method] of [
   ["admins/route.ts", "POST"], ["admins/route.ts", "GET"], ["admins/[id]/route.ts", "DELETE"],
   ["admins/[id]/route.ts", "PATCH"], ["contact-settings/route.ts", "PUT"], ["knowledge/route.ts", "POST"],
   ["knowledge/upload/route.ts", "POST"], ["patients/[id]/route.ts", "PATCH"], ["codes/[id]/route.ts", "PATCH"],
-  ["audit/route.ts", "GET"], ["unlock/route.ts", "POST"],
+  ["audit/route.ts", "GET"],
 ]) test(`SUB_ADMIN forbidden: ${method} ${file}`, async () => {
   const route = load(`src/app/api/admin/${file}`, mocks(admin("SUB_ADMIN")).modules);
   assert.equal((await route[method](request("/api/admin/test", method), { params: Promise.resolve({ id: "fake" }) })).status, 403);
@@ -210,14 +210,14 @@ test("private downloads use a server pathname and anonymous filename", async () 
   assert.ok(fixture.events.some((e) => e.action === "DOWNLOAD"));
 });
 
-test("admin login failures have identical status/body, including lockout and malformed input", async () => {
+test("admin login failures have identical status/body, including rate limiting and malformed input", async () => {
   const results = [];
-  for (const scenario of ["missing", "unknown", "wrong", "locked", "ip-blocked", "bad-json"]) {
+  for (const scenario of ["missing", "unknown", "wrong", "limited", "ip-blocked", "bad-json"]) {
     const route = load("src/app/api/admin/login/route.ts", {
       "src/lib/db.ts": { prisma: { adminUser: { findUnique: async () => scenario === "unknown" ? null : { ...admin(), id: "fake-admin", passwordHash: "fake-hash" } } } },
       "bcryptjs": { compare: async () => false },
       "src/lib/login-security.ts": {
-        allowLoginIp: async () => scenario !== "ip-blocked", allowLoginAccount: async () => scenario !== "locked",
+        allowLoginIp: async () => scenario !== "ip-blocked", allowLoginAccount: async () => scenario !== "limited",
         loginFailure: () => Response.json({ error: "Unable to sign in. Check your details or try again later." }, { status: 401 }),
       },
     });
@@ -229,9 +229,9 @@ test("admin login failures have identical status/body, including lockout and mal
   for (const result of results) assert.deepEqual(result, results[0]);
   assert.equal(results[0][0], 401);
 });
-test("patient login failures are generic for missing, unknown, inactive, DOB, PIN and lockout", async () => {
+test("patient login failures are generic for missing, unknown, inactive, DOB, PIN and rate limiting", async () => {
   const results = [];
-  for (const scenario of ["missing", "unknown", "inactive", "dob", "pin", "locked"]) {
+  for (const scenario of ["missing", "unknown", "inactive", "dob", "pin", "limited"]) {
     const route = load("src/app/api/patient/login/route.ts", {
       "src/lib/db.ts": { prisma: { patient: { findUnique: async () => scenario === "unknown" ? null : {
         id: "fake", patientId: "FAKE-001", status: scenario === "inactive" ? "INACTIVE" : "ACTIVE", dob: new Date("1990-01-01"), pinHash: "fake-hash",
@@ -239,7 +239,7 @@ test("patient login failures are generic for missing, unknown, inactive, DOB, PI
       "bcryptjs": { compare: async () => scenario !== "pin" },
       "src/lib/patientCode.ts": {},
       "src/lib/login-security.ts": {
-        allowLoginIp: async () => true, allowLoginAccount: async () => scenario !== "locked",
+        allowLoginIp: async () => true, allowLoginAccount: async () => scenario !== "limited",
         loginFailure: () => Response.json({ error: "Unable to sign in. Check your details or try again later." }, { status: 401 }),
       },
     });
@@ -254,7 +254,7 @@ test("patient login failures are generic for missing, unknown, inactive, DOB, PI
 test("login throttle uses atomic shared storage and ignores untrusted forwarded IP headers", async () => {
   const keys = [];
   const security = load("src/lib/login-security.ts", { "src/lib/db.ts": { prisma: {
-    $queryRaw: async (strings, key) => { keys.push(key); assert.match(strings.join("?"), /ON CONFLICT/); return [{ attempts: 1, lockedUntil: null }]; },
+    $queryRaw: async (strings, key) => { keys.push(key); assert.match(strings.join("?"), /ON CONFLICT/); return [{ requests: 1 }]; },
   } } });
   const old = process.env.VERCEL; delete process.env.VERCEL;
   try {
