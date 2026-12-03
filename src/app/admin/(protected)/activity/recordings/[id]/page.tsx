@@ -1,3 +1,5 @@
+import { getStudyTimezone } from "@/lib/patientCode";
+import { formatStudyTime } from "@/lib/study-time";
 import { requireAdminPage } from "@/lib/admin-access";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -8,14 +10,11 @@ function formatName(firstName?: string | null, lastName?: string | null) {
   return [firstName, lastName].filter(Boolean).join(" ") || "Unnamed patient";
 }
 
-function formatDate(value?: Date | null) {
-  if (!value) return "—";
-  return value.toISOString().slice(0, 10);
-}
 
 type ParamsMaybePromise = { params: Promise<{ id: string }> };
 
 export default async function RecordingSessionPage(ctx: ParamsMaybePromise) {
+  const timezone = await getStudyTimezone();
   const params = await Promise.resolve(ctx.params);
   const id = (params as { id?: string })?.id;
   await requireAdminPage(`/admin/activity/recordings/${id}`);
@@ -61,7 +60,7 @@ export default async function RecordingSessionPage(ctx: ParamsMaybePromise) {
               {formatName(assignment.patient?.firstName, assignment.patient?.lastName)}
               {assignment.patient?.patientId ? ` · ${assignment.patient?.patientId}` : ""}
               {assignment.code?.code ? ` · Code ${assignment.code.code}` : ""}
-              {assignment.assignedFor ? ` · ${formatDate(assignment.assignedFor)}` : ""}
+              {` · Session started: ${formatStudyTime(assignment.sessionStartedAt, timezone)}`}
             </p>
           </div>
           <Link className="pill-button pill-button-secondary" href="/admin/activity">

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { handleUpload, type HandleUploadBody } from "@vercel/blob/client";
-import { getPatientSessionFromCookies } from "@/lib/auth";
+import { requirePatient } from "@/lib/patient-access";
 import { prisma } from "@/lib/db";
 import { MAX_RECORDING_BYTES, recordingPath } from "@/lib/videoStorage";
 import { readJsonLimited } from "@/lib/request-body";
@@ -13,12 +13,12 @@ export async function POST(req: NextRequest) {
     const result = await handleUpload({
       request: req, body,
       onBeforeGenerateToken: async (pathname) => {
-        const session = getPatientSessionFromCookies(req.cookies);
-        if (!session) throw new Error("Not authenticated");
+        const { session, assignment } = await requirePatient(req);
+        if (!assignment.consents.some((c) => c.kind === "VIDEO" && c.choice)) throw new Error("Video consent is required");
         const match = /^recordings\/([a-zA-Z0-9_-]+)\.webm$/.exec(pathname);
         if (!match) throw new Error("Invalid path");
         const recording = await prisma.videoRecording.findFirst({
-          where: { id: match[1], patientId: session.patientRecordId, status: "PENDING", patient: { status: "ACTIVE" } },
+          where: { id: match[1], patientId: session.patientRecordId, codeAssignmentId: session.codeAssignmentId, status: "PENDING", patient: { status: "ACTIVE" } },
           select: { id: true, patientId: true },
         });
         if (!recording || pathname !== recordingPath(recording.id)) throw new Error("Recording unavailable");

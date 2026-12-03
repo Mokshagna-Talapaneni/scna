@@ -13,6 +13,7 @@ type SurveySummary = {
   headacheScore: number;
   fatigueScore: number;
   dizzinessScore: number;
+  burningScore: number | null;
   otherEffect1Label: string | null;
   otherEffect1Score: number | null;
   otherEffect2Label: string | null;
@@ -24,7 +25,11 @@ type SurveySummary = {
 type SessionRow = {
   id: string;
   assignedFor: string;
+  kssScore: number | null;
   assignedAt: string;
+  sessionStartedAt: string | null;
+  stimulationStartedAt: string | null;
+  sessionCompletedAt: string | null;
   status: string;
   code: string;
   patient: { id: string; patientId: string; firstName: string | null; lastName: string | null };
@@ -44,7 +49,7 @@ function formatName(p?: SessionRow["patient"] | null) {
 
 function summarizeSurvey(survey: SurveySummary) {
   if (!survey) return "—";
-  const base = `Pain ${survey.painScore}; Itching ${survey.itchingScore}; Headache ${survey.headacheScore}; Fatigue ${survey.fatigueScore}; Dizziness ${survey.dizzinessScore}`;
+  const base = `Pain ${survey.painScore}; Itching ${survey.itchingScore}; Headache ${survey.headacheScore}; Fatigue ${survey.fatigueScore}; Dizziness ${survey.dizzinessScore}; Burning sensation ${survey.burningScore ?? "—"}`;
   const extras = (
     [
       [survey.otherEffect1Label, survey.otherEffect1Score],
@@ -153,7 +158,7 @@ const exportSurvey = async (session: SessionRow) => {
   const rows = useMemo(() => {
     return sessions.map((session) => ({
       id: session.id,
-      time: formatStudyTime(session.assignedAt, timezone),
+      time: formatStudyTime(session.sessionStartedAt, timezone),
       patient: formatName(session.patient),
       code: session.code,
       survey: summarizeSurvey(session.survey),
@@ -242,7 +247,7 @@ const exportSurvey = async (session: SessionRow) => {
         <table className="simple-table">
           <thead>
             <tr>
-              <th>Code assigned at</th>
+              <th>Session started</th><th>Stimulation started</th><th>Completed</th><th>KSS</th>
               <th>Patient</th>
               <th>Code</th>
               {mode === "overview" && (
@@ -258,7 +263,7 @@ const exportSurvey = async (session: SessionRow) => {
                   <th>Itching</th>
                   <th>Headache</th>
                   <th>Fatigue</th>
-                  <th>Dizziness</th>
+                  <th>Dizziness</th><th>Burning sensation</th>
                   <th>Other effects</th>
                   <th></th>
                 </>
@@ -280,7 +285,7 @@ const exportSurvey = async (session: SessionRow) => {
           <tbody>
             {rows.map((row) => (
               <tr key={row.id}>
-                <td>{row.time}</td>
+                <td>{row.time}</td><td>{formatStudyTime(row.session.stimulationStartedAt, timezone)}</td><td>{formatStudyTime(row.session.sessionCompletedAt, timezone)}</td><td>{row.session.kssScore ?? "—"}</td>
                 <td>{row.patient}</td>
                 <td>{row.code}</td>
                 {mode === "overview" && (
@@ -304,7 +309,7 @@ const exportSurvey = async (session: SessionRow) => {
                     <td>{row.surveyData?.itchingScore ?? "—"}</td>
                     <td>{row.surveyData?.headacheScore ?? "—"}</td>
                     <td>{row.surveyData?.fatigueScore ?? "—"}</td>
-                    <td>{row.surveyData?.dizzinessScore ?? "—"}</td>
+                    <td>{row.surveyData?.dizzinessScore ?? "—"}</td><td>{row.surveyData?.burningScore ?? "—"}</td>
                     <td style={{ whiteSpace: "pre-wrap" }}>{formatOtherEffects(row.surveyData)}</td>
                     <td>
                       {row.surveyAvailable ? (

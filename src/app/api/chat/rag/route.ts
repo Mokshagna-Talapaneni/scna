@@ -3,8 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import OpenAI from "openai";
 import { prisma } from "@/lib/db";
 import { buildContextWindow, retrieveRelevantChunks } from "@/lib/rag";
-import { getTodayAssignmentForPatient } from "@/lib/patientCode";
-import { getPatientSessionFromCookies } from "@/lib/auth";
+import { requirePatient, patientError } from "@/lib/patient-access";
 
 export const runtime = "nodejs";
 
@@ -130,10 +129,9 @@ async function respondWithFallback(args: {
 
 export async function POST(req: NextRequest) {
   const started = Date.now();
-  const session = getPatientSessionFromCookies(req.cookies);
-  if (!session) return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
-  const patient = await prisma.patient.findUnique({ where: { id: session.patientRecordId }, select: { status: true } });
-  if (!patient || patient.status !== "ACTIVE") return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
+  let context;
+  try { context = await requirePatient(req); } catch (error) { return patientError(error); }
+  const { session, assignment } = context;
   let body: { messages?: ChatMessage[]; pageContext?: string };
   try {
     body = await readJsonLimited(req, 32 * 1024) as typeof body;
@@ -148,7 +146,6 @@ export async function POST(req: NextRequest) {
   if (!latestUser) return NextResponse.json({ error: "User message is required." }, { status: 400 });
   const pageContext = body.pageContext ?? null;
   const patientRecordId = session.patientRecordId;
-  const assignment = await getTodayAssignmentForPatient(patientRecordId);
   try {
     let retrieved: Awaited<ReturnType<typeof retrieveRelevantChunks>> = [];
     try {

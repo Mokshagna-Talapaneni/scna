@@ -1,18 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getPatientSessionFromCookies } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { recordingPath } from "@/lib/videoStorage";
-import { getTodayAssignmentForPatient } from "@/lib/patientCode";
+import { requirePatient, patientError } from "@/lib/patient-access";
 import { readJsonLimited } from "@/lib/request-body";
 
 export const runtime = "nodejs";
 
 export async function POST(req: NextRequest) {
-  const session = getPatientSessionFromCookies(req.cookies);
-  if (!session) return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
   try {
-    const patient = await prisma.patient.findUnique({ where: { id: session.patientRecordId }, select: { status: true } });
-    if (!patient || patient.status !== "ACTIVE") return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
+    const { session, assignment } = await requirePatient(req);
     const body = await readJsonLimited(req, 4096) as Record<string, unknown>;
     if (!body || typeof body !== "object" || "storageKey" in body || "storageUrl" in body || "video" in body ||
         !["PENDING", "FAILED", "PERMISSION_DENIED"].includes(String(body.status))) {
@@ -23,13 +19,14 @@ export async function POST(req: NextRequest) {
     if (body.recordingId !== undefined) {
       if (typeof body.recordingId !== "string" || status === "PENDING") return NextResponse.json({ error: "Invalid request." }, { status: 400 });
       const updated = await prisma.videoRecording.updateMany({
-        where: { id: body.recordingId, patientId: session.patientRecordId, status: "PENDING" },
+        where: { id: body.recordingId, patientId: session.patientRecordId, codeAssignmentId: session.codeAssignmentId, status: "PENDING" },
         data: { status, failureReason },
       });
+      if (updated.count === 1) await prisma.patientActivity.create({ data: { patientId: session.patientRecordId, type: "RECORDING_FAILED", note: `Recording ${body.recordingId}: ${status}` } });
       return NextResponse.json({ ok: updated.count === 1 });
     }
-    const assignment = await getTodayAssignmentForPatient(session.patientRecordId);
     if (!assignment || assignment.status !== "ACTIVE") return NextResponse.json({ error: "No active session." }, { status: 409 });
+    if (status === "PENDING" && !assignment.consents.some((c) => c.kind === "VIDEO" && c.choice)) return NextResponse.json({ error: "Video consent is required." }, { status: 403 });
     const startedAt = typeof body.startedAt === "string" ? new Date(body.startedAt) : new Date();
     const endedAt = typeof body.endedAt === "string" ? new Date(body.endedAt) : new Date();
     if (!Number.isFinite(startedAt.getTime()) || !Number.isFinite(endedAt.getTime()) || endedAt < startedAt ||
@@ -41,22 +38,22 @@ export async function POST(req: NextRequest) {
       sessionStartedAt: startedAt, sessionEndedAt: endedAt,
       durationSec: Math.round((endedAt.getTime() - startedAt.getTime()) / 1000), status, failureReason,
     } });
+    if (status !== "PENDING") await prisma.patientActivity.create({ data: { patientId: session.patientRecordId, type: "RECORDING_FAILED", note: `Recording ${recording.id}: ${status}` } });
     return NextResponse.json({ ok: true, recordingId: recording.id, pathname: recordingPath(recording.id), status },
       { headers: { "Cache-Control": "private, no-store" } });
-  } catch {
-    return NextResponse.json({ error: "Unable to save recording." }, { status: 400 });
-  }
+  } catch (error) { return patientError(error); }
 }
 
 // The browser waits for the signed Blob completion callback, rather than claiming success.
 export async function GET(req: NextRequest) {
-  const session = getPatientSessionFromCookies(req.cookies);
-  if (!session) return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
+  try {
+  const { session } = await requirePatient(req);
   const id = req.nextUrl.searchParams.get("id");
   if (!id) return NextResponse.json({ error: "Missing recording ID." }, { status: 400 });
   const recording = await prisma.videoRecording.findFirst({
-    where: { id, patientId: session.patientRecordId }, select: { status: true },
+    where: { id, patientId: session.patientRecordId, codeAssignmentId: session.codeAssignmentId }, select: { status: true },
   });
   return NextResponse.json(recording ?? { error: "Not found" },
     { status: recording ? 200 : 404, headers: { "Cache-Control": "private, no-store" } });
+  } catch (error) { return patientError(error); }
 }

@@ -1,0 +1,2026 @@
+diff --git a/package.json b/package.json
+--- a/package.json
++++ b/package.json
+@@ -8,6 +8,7 @@
+     "start": "next start",
+     "lint": "eslint",
+     "test:security": "node --test tests/phase1-security.test.cjs",
++    "test:correctness": "node --test tests/phase2-correctness.test.cjs",
+     "db:up": "docker compose up -d",
+     "db:down": "docker compose down",
+     "db:reset": "docker compose down -v && docker compose up -d",
+diff --git a/prisma/migrations/20261202130000_phase2_correctness/migration.sql b/prisma/migrations/20261202130000_phase2_correctness/migration.sql
+--- /dev/null
++++ b/prisma/migrations/20261202130000_phase2_correctness/migration.sql
+@@ -0,0 +1,18 @@
++ALTER TYPE "ActivityType" ADD VALUE 'RECORDING_FAILED';
++ALTER TYPE "ActivityType" ADD VALUE 'CONSENT_GIVEN';
++ALTER TYPE "ActivityType" ADD VALUE 'ALERT_SENT';
++ALTER TABLE "CodeAssignment" ADD COLUMN "sessionStartedAt" TIMESTAMP(3), ADD COLUMN "stimulationStartedAt" TIMESTAMP(3), ADD COLUMN "sessionCompletedAt" TIMESTAMP(3);
++-- Retain existing StudySettings assignmentMode; do not replace it with the obsolete contact field.
++ALTER TABLE "ContactSettings" DROP COLUMN "assignmentMode";
++ALTER TABLE "ContactMessage" ADD COLUMN "emailError" TEXT, ADD COLUMN "smsError" TEXT;
++CREATE TYPE "ConsentKind" AS ENUM ('STUDY', 'VIDEO');
++CREATE TABLE "ConsentRecord" (
++  "id" TEXT NOT NULL PRIMARY KEY, "patientId" TEXT NOT NULL, "codeAssignmentId" TEXT NOT NULL,
++  "kind" "ConsentKind" NOT NULL, "version" TEXT NOT NULL, "choice" BOOLEAN NOT NULL,
++  "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
++  CONSTRAINT "ConsentRecord_patientId_fkey" FOREIGN KEY ("patientId") REFERENCES "Patient"("id") ON DELETE RESTRICT ON UPDATE CASCADE,
++  CONSTRAINT "ConsentRecord_codeAssignmentId_fkey" FOREIGN KEY ("codeAssignmentId") REFERENCES "CodeAssignment"("id") ON DELETE RESTRICT ON UPDATE CASCADE
++);
++CREATE UNIQUE INDEX "ConsentRecord_codeAssignmentId_kind_key" ON "ConsentRecord"("codeAssignmentId", "kind");
++CREATE INDEX "ConsentRecord_patientId_createdAt_idx" ON "ConsentRecord"("patientId", "createdAt");
++-- Do not invent historical session timestamps or discard existing surveys.
+diff --git a/prisma/schema.prisma b/prisma/schema.prisma
+--- a/prisma/schema.prisma
++++ b/prisma/schema.prisma
+@@ -36,6 +36,9 @@
+   LOGIN
+   CODE_ASSIGNED
+   SESSION_COMPLETE
++  RECORDING_FAILED
++  CONSENT_GIVEN
++  ALERT_SENT
+ }
+ 
+ enum ChatRole {
+@@ -61,7 +64,13 @@
+   PERMISSION_DENIED
+ }
+ 
++enum ConsentKind {
++  STUDY
++  VIDEO
++}
++
+ model Patient {
++  consents         ConsentRecord[]
+   id               String             @id @default(cuid())
+   patientId        String             @unique
+   firstName        String?
+@@ -109,6 +118,10 @@
+ }
+ 
+ model CodeAssignment {
++  sessionStartedAt     DateTime?
++  stimulationStartedAt DateTime?
++  sessionCompletedAt   DateTime?
++  consents             ConsentRecord[]
+   id           String                @id @default(cuid())
+   patientId    String
+   codeId       String
+@@ -132,7 +145,6 @@
+   id             String          @id @default(cuid())
+   studyEmail     String
+   studyPhone     String
+-  assignmentMode AssignmentMode  @default(SEQUENTIAL)
+   createdAt      DateTime        @default(now())
+   updatedAt      DateTime        @updatedAt
+ }
+@@ -143,6 +155,8 @@
+   message        String
+   deliveredEmail Boolean  @default(false)
+   deliveredSms   Boolean  @default(false)
++  emailError     String?
++  smsError       String?
+   createdAt      DateTime @default(now())
+   studyEmail     String?
+   studyPhone     String?
+@@ -296,3 +310,18 @@
+ 
+   @@index([lockedUntil])
+ }
++
++model ConsentRecord {
++  id               String @id @default(cuid())
++  patientId        String
++  codeAssignmentId String
++  kind             ConsentKind
++  version          String
++  choice           Boolean
++  createdAt        DateTime @default(now())
++  patient          Patient @relation(fields: [patientId], references: [id])
++  codeAssignment   CodeAssignment @relation(fields: [codeAssignmentId], references: [id])
++
++  @@unique([codeAssignmentId, kind])
++  @@index([patientId, createdAt])
++}
+diff --git a/prisma/seed.js b/prisma/seed.js
+--- a/prisma/seed.js
++++ b/prisma/seed.js
+@@ -38,7 +38,6 @@
+         id: "default-contact",
+         studyEmail: "studyteam@example.com",
+         studyPhone: "+15555550123",
+-        assignmentMode: AssignmentMode.SEQUENTIAL,
+       },
+     }),
+   ]);
+diff --git a/src/app/admin/(protected)/activity/chatlogs/[id]/page.tsx b/src/app/admin/(protected)/activity/chatlogs/[id]/page.tsx
+--- a/src/app/admin/(protected)/activity/chatlogs/[id]/page.tsx
++++ b/src/app/admin/(protected)/activity/chatlogs/[id]/page.tsx
+@@ -47,7 +47,7 @@
+               {formatName(assignment.patient?.firstName, assignment.patient?.lastName)}
+               {assignment.patient?.patientId ? ` · ${assignment.patient?.patientId}` : ""}
+               {assignment.code?.code ? ` · Code ${assignment.code.code}` : ""}
+-              {assignment.assignedFor ? ` · ${assignment.assignedFor.toISOString().slice(0, 10)}` : ""}
++              {` · Session started: ${formatStudyTime(assignment.sessionStartedAt, timezone)}`}
+             </p>
+           </div>
+           <Link className="pill-button pill-button-secondary" href="/admin/activity">
+diff --git a/src/app/admin/(protected)/activity/page.tsx b/src/app/admin/(protected)/activity/page.tsx
+--- a/src/app/admin/(protected)/activity/page.tsx
++++ b/src/app/admin/(protected)/activity/page.tsx
+@@ -25,6 +25,9 @@
+   id: string;
+   assignedFor: string;
+   assignedAt: string;
++  sessionStartedAt: string | null;
++  stimulationStartedAt: string | null;
++  sessionCompletedAt: string | null;
+   status: string;
+   code: string;
+   patient: { id: string; patientId: string; firstName: string | null; lastName: string | null };
+@@ -153,7 +156,7 @@
+   const rows = useMemo(() => {
+     return sessions.map((session) => ({
+       id: session.id,
+-      time: formatStudyTime(session.assignedAt, timezone),
++      time: formatStudyTime(session.sessionStartedAt, timezone),
+       patient: formatName(session.patient),
+       code: session.code,
+       survey: summarizeSurvey(session.survey),
+@@ -242,7 +245,7 @@
+         <table className="simple-table">
+           <thead>
+             <tr>
+-              <th>Code assigned at</th>
++              <th>Session started</th><th>Stimulation started</th><th>Completed</th>
+               <th>Patient</th>
+               <th>Code</th>
+               {mode === "overview" && (
+@@ -280,7 +283,7 @@
+           <tbody>
+             {rows.map((row) => (
+               <tr key={row.id}>
+-                <td>{row.time}</td>
++                <td>{row.time}</td><td>{formatStudyTime(row.session.stimulationStartedAt, timezone)}</td><td>{formatStudyTime(row.session.sessionCompletedAt, timezone)}</td>
+                 <td>{row.patient}</td>
+                 <td>{row.code}</td>
+                 {mode === "overview" && (
+diff --git a/src/app/admin/(protected)/activity/recordings/[id]/page.tsx b/src/app/admin/(protected)/activity/recordings/[id]/page.tsx
+--- a/src/app/admin/(protected)/activity/recordings/[id]/page.tsx
++++ b/src/app/admin/(protected)/activity/recordings/[id]/page.tsx
+@@ -1,3 +1,5 @@
++import { getStudyTimezone } from "@/lib/patientCode";
++import { formatStudyTime } from "@/lib/study-time";
+ import { requireAdminPage } from "@/lib/admin-access";
+ import Link from "next/link";
+ import { notFound } from "next/navigation";
+@@ -8,14 +10,11 @@
+   return [firstName, lastName].filter(Boolean).join(" ") || "Unnamed patient";
+ }
+ 
+-function formatDate(value?: Date | null) {
+-  if (!value) return "—";
+-  return value.toISOString().slice(0, 10);
+-}
+ 
+ type ParamsMaybePromise = { params: Promise<{ id: string }> };
+ 
+ export default async function RecordingSessionPage(ctx: ParamsMaybePromise) {
++  const timezone = await getStudyTimezone();
+   const params = await Promise.resolve(ctx.params);
+   const id = (params as { id?: string })?.id;
+   await requireAdminPage(`/admin/activity/recordings/${id}`);
+@@ -61,7 +60,7 @@
+               {formatName(assignment.patient?.firstName, assignment.patient?.lastName)}
+               {assignment.patient?.patientId ? ` · ${assignment.patient?.patientId}` : ""}
+               {assignment.code?.code ? ` · Code ${assignment.code.code}` : ""}
+-              {assignment.assignedFor ? ` · ${formatDate(assignment.assignedFor)}` : ""}
++              {` · Session started: ${formatStudyTime(assignment.sessionStartedAt, timezone)}`}
+             </p>
+           </div>
+           <Link className="pill-button pill-button-secondary" href="/admin/activity">
+diff --git a/src/app/admin/(protected)/codes/page.tsx b/src/app/admin/(protected)/codes/page.tsx
+--- a/src/app/admin/(protected)/codes/page.tsx
++++ b/src/app/admin/(protected)/codes/page.tsx
+@@ -45,6 +45,9 @@
+     [ActivityType.SESSION_COMPLETE]: true,
+     [ActivityType.CODE_ASSIGNED]: false,
+     [ActivityType.LOGIN]: false,
++    [ActivityType.RECORDING_FAILED]: true,
++    [ActivityType.CONSENT_GIVEN]: true,
++    [ActivityType.ALERT_SENT]: true,
+   });
+   const [activities, setActivities] = useState<
+     { id: string; type: ActivityType; createdAt: string; note: string | null }[]
+@@ -294,7 +297,7 @@
+         <div className="panel-header-row">
+           <h2 className="section-title">Patient activity</h2>
+           <div className="pill-group">
+-            {[ActivityType.SESSION_COMPLETE, ActivityType.CODE_ASSIGNED, ActivityType.LOGIN].map((type) => (
++            {Object.values(ActivityType).map((type) => (
+               <label key={type} className="pill-button pill-button-secondary" style={{ cursor: "pointer" }}>
+                 <input
+                   type="checkbox"
+diff --git a/src/app/admin/(protected)/page.tsx b/src/app/admin/(protected)/page.tsx
+--- a/src/app/admin/(protected)/page.tsx
++++ b/src/app/admin/(protected)/page.tsx
+@@ -1,3 +1,4 @@
++import { ContactFailures } from "@/components/ContactFailures";
+ import { getStudyTimezone } from "@/lib/patientCode";
+ import { formatStudyTime } from "@/lib/study-time";
+ import { requireAdminPage } from "@/lib/admin-access";
+@@ -58,6 +59,7 @@
+ 
+   return (
+     <div className="admin-stack">
++      <ContactFailures />
+       <div className="admin-panel">
+         <h1 className="page-title">Admin Home</h1>
+         <p className="page-subtitle">Quick links to manage patients, codes, and chat logs.</p>
+diff --git a/src/app/admin/(protected)/users/[id]/page.tsx b/src/app/admin/(protected)/users/[id]/page.tsx
+--- a/src/app/admin/(protected)/users/[id]/page.tsx
++++ b/src/app/admin/(protected)/users/[id]/page.tsx
+@@ -45,7 +45,7 @@
+     where: { id },
+     include: {
+       codes: { select: { status: true } },
+-      codeAssignments: { select: { assignedFor: true, code: { select: { code: true } } }, orderBy: { assignedFor: "desc" }, take: 20 },
++      codeAssignments: { select: { sessionStartedAt: true, stimulationStartedAt: true, sessionCompletedAt: true, assignedFor: true, code: { select: { code: true } } }, orderBy: { assignedFor: "desc" }, take: 20 },
+       activities: { select: { createdAt: true, type: true }, orderBy: { createdAt: "desc" }, take: 200 },
+     },
+   });
+@@ -96,14 +96,14 @@
+           <table className="simple-table">
+             <thead>
+               <tr>
+-                <th>Date</th>
++                <th>Session started</th><th>Stimulation started</th><th>Completed</th>
+                 <th>Code</th>
+               </tr>
+             </thead>
+             <tbody>
+               {patient.codeAssignments.map((a, idx) => (
+                 <tr key={idx}>
+-                  <td>{formatDate(a.assignedFor)}</td>
++                  <td>{formatStudyTime(a.sessionStartedAt, timezone)}</td><td>{formatStudyTime(a.stimulationStartedAt, timezone)}</td><td>{formatStudyTime(a.sessionCompletedAt, timezone)}</td>
+                   <td>{a.code.code}</td>
+                 </tr>
+               ))}
+diff --git a/src/app/api/admin/activity/route.ts b/src/app/api/admin/activity/route.ts
+--- a/src/app/api/admin/activity/route.ts
++++ b/src/app/api/admin/activity/route.ts
+@@ -68,6 +68,9 @@
+       id: assignment.id,
+       assignedFor: assignment.assignedFor,
+       assignedAt: assignment.assignedAt,
++      sessionStartedAt: assignment.sessionStartedAt,
++      stimulationStartedAt: assignment.stimulationStartedAt,
++      sessionCompletedAt: assignment.sessionCompletedAt,
+       status: assignment.status,
+       code: assignment.code.code,
+       patient: assignment.patient,
+diff --git a/src/app/api/admin/surveys/route.ts b/src/app/api/admin/surveys/route.ts
+--- a/src/app/api/admin/surveys/route.ts
++++ b/src/app/api/admin/surveys/route.ts
+@@ -33,6 +33,7 @@
+       take: limit,
+       select: {
+         id: true,
++        codeAssignment: { select: { sessionStartedAt: true, stimulationStartedAt: true, sessionCompletedAt: true } },
+         createdAt: true,
+         painScore: true,
+         itchingScore: true,
+diff --git a/src/app/api/chat/rag/route.ts b/src/app/api/chat/rag/route.ts
+--- a/src/app/api/chat/rag/route.ts
++++ b/src/app/api/chat/rag/route.ts
+@@ -3,8 +3,7 @@
+ import OpenAI from "openai";
+ import { prisma } from "@/lib/db";
+ import { buildContextWindow, retrieveRelevantChunks } from "@/lib/rag";
+-import { getTodayAssignmentForPatient } from "@/lib/patientCode";
+-import { getPatientSessionFromCookies } from "@/lib/auth";
++import { requirePatient, patientError } from "@/lib/patient-access";
+ 
+ export const runtime = "nodejs";
+ 
+@@ -130,10 +129,9 @@
+ 
+ export async function POST(req: NextRequest) {
+   const started = Date.now();
+-  const session = getPatientSessionFromCookies(req.cookies);
+-  if (!session) return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
+-  const patient = await prisma.patient.findUnique({ where: { id: session.patientRecordId }, select: { status: true } });
+-  if (!patient || patient.status !== "ACTIVE") return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
++  let context;
++  try { context = await requirePatient(req); } catch (error) { return patientError(error); }
++  const { session, assignment } = context;
+   let body: { messages?: ChatMessage[]; pageContext?: string };
+   try {
+     body = await readJsonLimited(req, 32 * 1024) as typeof body;
+@@ -148,7 +146,6 @@
+   if (!latestUser) return NextResponse.json({ error: "User message is required." }, { status: 400 });
+   const pageContext = body.pageContext ?? null;
+   const patientRecordId = session.patientRecordId;
+-  const assignment = await getTodayAssignmentForPatient(patientRecordId);
+   try {
+     let retrieved: Awaited<ReturnType<typeof retrieveRelevantChunks>> = [];
+     try {
+diff --git a/src/app/api/patient/code/route.ts b/src/app/api/patient/code/route.ts
+--- a/src/app/api/patient/code/route.ts
++++ b/src/app/api/patient/code/route.ts
+@@ -1,75 +1,22 @@
+ import { NextRequest, NextResponse } from "next/server";
+-import { getPatientSessionFromCookies } from "@/lib/auth";
+-import { ensureTodayCodeForPatient, getTodayAssignmentForPatient, refreshTodayCodeForPatient } from "@/lib/patientCode";
+-import { prisma } from "@/lib/db";
+-
+-async function requirePatient(req: NextRequest) {
+-  const session = getPatientSessionFromCookies(req.cookies);
+-  if (!session) return { response: NextResponse.json({ error: "Not authenticated" }, { status: 401 }) };
+-
+-  const patient = await prisma.patient.findUnique({
+-    where: { id: session.patientRecordId },
+-  });
+-
+-  if (!patient) {
+-    return { response: NextResponse.json({ error: "Patient not found" }, { status: 401 }) };
+-  }
+-
+-  return { patient };
+-}
+-
++import { refreshTodayCodeForPatient } from "@/lib/patientCode";
++import { requirePatient, patientError, PatientAccessError } from "@/lib/patient-access";
++import { readJsonLimited } from "@/lib/request-body";
+ export async function GET(req: NextRequest) {
+-  const { response, patient } = await requirePatient(req);
+-  if (response) return response;
+-
+-  const assignment = await getTodayAssignmentForPatient(patient.id);
+-
+-  return NextResponse.json({
+-    code: assignment?.code.code ?? null,
+-    assignedFor: assignment?.assignedFor?.toISOString() ?? null,
+-    status: assignment ? "assigned" : "not_assigned",
+-  });
++  try {
++    const { assignment } = await requirePatient(req);
++    return NextResponse.json({ code: assignment.code.code, codeId: assignment.codeId, status: "assigned", assignmentId: assignment.id }, { headers: { "Cache-Control": "private, no-store" } });
++  } catch (error) { return patientError(error); }
+ }
+-
+-export async function POST(req: NextRequest) {
+-  const { response, patient } = await requirePatient(req);
+-  if (response) return response;
+-
+-  const assignment = await ensureTodayCodeForPatient(patient.id);
+-
+-  if (!assignment) {
+-    return NextResponse.json(
+-      { code: null, assignedFor: null, status: "no_code_available" },
+-      { status: 409 }
+-    );
+-  }
+-
+-  return NextResponse.json({
+-    code: assignment.code.code,
+-    assignedFor: assignment.assignedFor.toISOString(),
+-    status: "assigned",
+-  });
+-}
+-
++// Login assigns a code atomically. This endpoint cannot create a second session.
++export const POST = GET;
+ export async function PATCH(req: NextRequest) {
+-  const { response, patient } = await requirePatient(req);
+-  if (response) return response;
+-
+-  const existing = await getTodayAssignmentForPatient(patient.id);
+-  const assignment = existing
+-    ? await refreshTodayCodeForPatient(patient.id)
+-    : await ensureTodayCodeForPatient(patient.id);
+-
+-  if (!assignment) {
+-    return NextResponse.json(
+-      { code: null, assignedFor: null, status: "no_code_available" },
+-      { status: 409 }
+-    );
+-  }
+-
+-  return NextResponse.json({
+-    code: assignment.code.code,
+-    assignedFor: assignment.assignedFor.toISOString(),
+-    status: "assigned",
+-  });
++  try {
++    const { session } = await requirePatient(req);
++    const body = await readJsonLimited(req, 1024) as { codeId?: string };
++    if (typeof body?.codeId !== "string") throw new PatientAccessError(400, "Reload your code before requesting another.");
++    const assignment = await refreshTodayCodeForPatient(session.patientRecordId, session.codeAssignmentId, body.codeId);
++    if (!assignment) throw new PatientAccessError(409, "A replacement code is unavailable or stimulation has already started.");
++    return NextResponse.json({ code: assignment.code.code, codeId: assignment.codeId, assignmentId: assignment.id, status: "assigned" });
++  } catch (error) { return patientError(error); }
+ }
+diff --git a/src/app/api/patient/consent/route.ts b/src/app/api/patient/consent/route.ts
+--- /dev/null
++++ b/src/app/api/patient/consent/route.ts
+@@ -0,0 +1,27 @@
++import { NextRequest, NextResponse } from "next/server";
++import { requirePatient, patientError, PatientAccessError } from "@/lib/patient-access";
++import { prisma } from "@/lib/db";
++import { lockPatient } from "@/lib/patientCode";
++import { CONSENT_VERSION, VIDEO_CONSENT_VERSION } from "@/lib/consent";
++import { readJsonLimited } from "@/lib/request-body";
++export async function POST(req: NextRequest) {
++  try {
++    const { session } = await requirePatient(req);
++    const body = await readJsonLimited(req, 1024) as { kind?: string; choice?: boolean };
++    if (!body || !["STUDY", "VIDEO"].includes(body.kind ?? "") || typeof body.choice !== "boolean") throw new PatientAccessError(400, "Select a consent choice.");
++    const kind = body.kind as "STUDY" | "VIDEO";
++    const choice = body.choice;
++    await prisma.$transaction(async (tx) => {
++      await lockPatient(tx, session.patientRecordId);
++      const assignment = await tx.codeAssignment.findUnique({ where: { id: session.codeAssignmentId }, include: { consents: true } });
++      if (!assignment || assignment.patientId !== session.patientRecordId || assignment.status !== "ACTIVE" || assignment.sessionCompletedAt) throw new PatientAccessError(401);
++      if (kind === "VIDEO" && !assignment.consents.some((c) => c.kind === "STUDY" && c.choice)) throw new PatientAccessError(409, "Complete consent first.");
++      const existing = assignment.consents.find((c) => c.kind === kind);
++      if (existing) { if (existing.choice !== choice) throw new PatientAccessError(409, "Consent has already been recorded. Contact the study team to change it."); return; }
++      await tx.consentRecord.create({ data: { patientId: session.patientRecordId, codeAssignmentId: assignment.id, kind, choice,
++        version: kind === "STUDY" ? CONSENT_VERSION : VIDEO_CONSENT_VERSION } });
++      await tx.patientActivity.create({ data: { patientId: session.patientRecordId, type: "CONSENT_GIVEN", note: `${kind}: ${choice ? "yes" : "no"}; session ${assignment.id}` } });
++    });
++    return NextResponse.json({ ok: true });
++  } catch (error) { return patientError(error); }
++}
+diff --git a/src/app/api/patient/contact/route.ts b/src/app/api/patient/contact/route.ts
+--- a/src/app/api/patient/contact/route.ts
++++ b/src/app/api/patient/contact/route.ts
+@@ -1,102 +1,21 @@
+ import { NextRequest, NextResponse } from "next/server";
+-import { Resend } from "resend";
+-import twilio from "twilio";
+ import { prisma } from "@/lib/db";
+-import { getPatientSessionFromCookies } from "@/lib/auth";
+-
+-type ContactBody = {
+-  message?: string;
+-};
+-
++import { requirePatient, patientError, PatientAccessError } from "@/lib/patient-access";
++import { deliverContact } from "@/lib/contact-delivery";
++import { readJsonLimited } from "@/lib/request-body";
+ export const runtime = "nodejs";
+-
+ export async function POST(req: NextRequest) {
+-  const session = getPatientSessionFromCookies(req.cookies);
+-  if (!session) return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
+-
+-  const body = (await req.json().catch(() => ({}))) as ContactBody;
+-  const message = body.message?.trim();
+-  if (!message) {
+-    return NextResponse.json({ error: "Message is required." }, { status: 400 });
+-  }
+-
+-  const patient = await prisma.patient.findUnique({
+-    where: { id: session.patientRecordId },
+-    select: { id: true, patientId: true, firstName: true, lastName: true },
+-  });
+-  if (!patient) return NextResponse.json({ error: "Patient not found" }, { status: 401 });
+-
+-  const settings = await prisma.contactSettings.findFirst({
+-    orderBy: { createdAt: "desc" },
+-  });
+-  if (!settings) {
+-    return NextResponse.json({ error: "Study contact settings are not configured." }, { status: 500 });
+-  }
+-
+-  const resendApiKey = process.env.RESEND_API_KEY;
+-  const resendFrom = process.env.RESEND_FROM_EMAIL;
+-  const twilioSid = process.env.TWILIO_ACCOUNT_SID;
+-  const twilioToken = process.env.TWILIO_AUTH_TOKEN;
+-  const twilioFrom = process.env.TWILIO_FROM_NUMBER;
+-
+-  if (!resendApiKey || !resendFrom) {
+-    return NextResponse.json({ error: "Email provider is not configured." }, { status: 500 });
+-  }
+-  if (!twilioSid || !twilioToken || !twilioFrom) {
+-    return NextResponse.json({ error: "SMS provider is not configured." }, { status: 500 });
+-  }
+-
+-  const displayName = [patient.firstName, patient.lastName].filter(Boolean).join(" ");
+-  const patientLabel = displayName ? `${displayName} (${patient.patientId})` : patient.patientId;
+-  const subject = `Urgent message from patient ${patient.patientId}`;
+-  const emailText = `Patient: ${patientLabel}\n\nMessage:\n${message}`;
+-  const smsText = `Urgent from ${patient.patientId}: ${message}`;
+-
+-  let deliveredEmail = false;
+-  let deliveredSms = false;
+-  const errors: string[] = [];
+-
+   try {
+-    const resend = new Resend(resendApiKey);
+-    await resend.emails.send({
+-      from: resendFrom,
+-      to: settings.studyEmail,
+-      subject,
+-      text: emailText,
+-    });
+-    deliveredEmail = true;
+-  } catch (err) {
+-    errors.push("email");
+-    console.error("POST /api/patient/contact email error", err);
+-  }
+-
+-  try {
+-    const client = twilio(twilioSid, twilioToken);
+-    await client.messages.create({
+-      from: twilioFrom,
+-      to: settings.studyPhone,
+-      body: smsText,
+-    });
+-    deliveredSms = true;
+-  } catch (err) {
+-    errors.push("sms");
+-    console.error("POST /api/patient/contact sms error", err);
+-  }
+-
+-  await prisma.contactMessage.create({
+-    data: {
+-      patientId: patient.id,
+-      message,
+-      deliveredEmail,
+-      deliveredSms,
+-      studyEmail: settings.studyEmail,
+-      studyPhone: settings.studyPhone,
+-    },
+-  });
+-
+-  if (errors.length) {
+-    return NextResponse.json({ error: "Failed to send contact message." }, { status: 502 });
+-  }
+-
+-  return NextResponse.json({ ok: true });
++    const { session } = await requirePatient(req);
++    const body = await readJsonLimited(req, 8192) as { message?: string };
++    if (typeof body?.message !== "string" || !body.message.trim() || body.message.length > 4000) throw new PatientAccessError(400, "Enter a message of 1–4000 characters.");
++    const settings = await prisma.contactSettings.findFirst({ orderBy: { createdAt: "desc" } });
++    const record = await prisma.contactMessage.create({ data: { patientId: session.patientRecordId, message: body.message.trim(),
++      studyEmail: settings?.studyEmail, studyPhone: settings?.studyPhone, emailError: "Pending", smsError: "Pending" } });
++    const { emailSent, smsSent } = await deliverContact(settings?.studyEmail ?? "", settings?.studyPhone ?? "", session.patientId, body.message.trim());
++    await prisma.contactMessage.update({ where: { id: record.id }, data: { deliveredEmail: emailSent, deliveredSms: smsSent,
++      emailError: emailSent ? null : "Email was not accepted by the provider.", smsError: smsSent ? null : "SMS was not accepted by the provider." } });
++    return NextResponse.json({ ok: emailSent || smsSent, email: emailSent ? "sent" : "failed", sms: smsSent ? "sent" : "failed",
++      ...(!emailSent && !smsSent ? { error: "Neither email nor SMS was sent. Please try again." } : {}) }, { status: emailSent || smsSent ? 200 : 502 });
++  } catch (error) { return patientError(error); }
+ }
+diff --git a/src/app/api/patient/login/route.ts b/src/app/api/patient/login/route.ts
+--- a/src/app/api/patient/login/route.ts
++++ b/src/app/api/patient/login/route.ts
+@@ -98,15 +98,7 @@
+ 
+   const assignment = await ensureTodayCodeForPatient(patient.id);
+ 
+-  if (assignment) {
+-    await prisma.patientActivity.create({
+-      data: {
+-        patientId: patient.id,
+-        type: ActivityType.CODE_ASSIGNED,
+-        note: `Assigned code ${assignment.code.code} for today`,
+-      },
+-    });
+-  }
++  if (!assignment || assignment.status !== "ACTIVE" || assignment.sessionCompletedAt) return loginFailure();
+ 
+   const res = NextResponse.json({
+     patientId: patient.patientId,
+@@ -118,6 +110,7 @@
+ 
+   setPatientSessionCookie(res, {
+     patientRecordId: patient.id,
++    codeAssignmentId: assignment.id,
+     patientId: patient.patientId,
+     ...sessionTimes(),
+   });
+diff --git a/src/app/api/patient/recordings/route.ts b/src/app/api/patient/recordings/route.ts
+--- a/src/app/api/patient/recordings/route.ts
++++ b/src/app/api/patient/recordings/route.ts
+@@ -2,7 +2,7 @@
+ import { getPatientSessionFromCookies } from "@/lib/auth";
+ import { prisma } from "@/lib/db";
+ import { recordingPath } from "@/lib/videoStorage";
+-import { getTodayAssignmentForPatient } from "@/lib/patientCode";
++import { requirePatient } from "@/lib/patient-access";
+ import { readJsonLimited } from "@/lib/request-body";
+ 
+ export const runtime = "nodejs";
+@@ -23,13 +23,15 @@
+     if (body.recordingId !== undefined) {
+       if (typeof body.recordingId !== "string" || status === "PENDING") return NextResponse.json({ error: "Invalid request." }, { status: 400 });
+       const updated = await prisma.videoRecording.updateMany({
+-        where: { id: body.recordingId, patientId: session.patientRecordId, status: "PENDING" },
++        where: { id: body.recordingId, patientId: session.patientRecordId, codeAssignmentId: session.codeAssignmentId, status: "PENDING" },
+         data: { status, failureReason },
+       });
++      if (updated.count === 1) await prisma.patientActivity.create({ data: { patientId: session.patientRecordId, type: "RECORDING_FAILED", note: `Recording ${body.recordingId}: ${status}` } });
+       return NextResponse.json({ ok: updated.count === 1 });
+     }
+-    const assignment = await getTodayAssignmentForPatient(session.patientRecordId);
++    const { assignment } = await requirePatient(req);
+     if (!assignment || assignment.status !== "ACTIVE") return NextResponse.json({ error: "No active session." }, { status: 409 });
++    if (status === "PENDING" && !assignment.consents.some((c) => c.kind === "VIDEO" && c.choice)) return NextResponse.json({ error: "Video consent is required." }, { status: 403 });
+     const startedAt = typeof body.startedAt === "string" ? new Date(body.startedAt) : new Date();
+     const endedAt = typeof body.endedAt === "string" ? new Date(body.endedAt) : new Date();
+     if (!Number.isFinite(startedAt.getTime()) || !Number.isFinite(endedAt.getTime()) || endedAt < startedAt ||
+@@ -41,6 +43,7 @@
+       sessionStartedAt: startedAt, sessionEndedAt: endedAt,
+       durationSec: Math.round((endedAt.getTime() - startedAt.getTime()) / 1000), status, failureReason,
+     } });
++    if (status !== "PENDING") await prisma.patientActivity.create({ data: { patientId: session.patientRecordId, type: "RECORDING_FAILED", note: `Recording ${recording.id}: ${status}` } });
+     return NextResponse.json({ ok: true, recordingId: recording.id, pathname: recordingPath(recording.id), status },
+       { headers: { "Cache-Control": "private, no-store" } });
+   } catch {
+diff --git a/src/app/api/patient/recordings/upload/route.ts b/src/app/api/patient/recordings/upload/route.ts
+--- a/src/app/api/patient/recordings/upload/route.ts
++++ b/src/app/api/patient/recordings/upload/route.ts
+@@ -1,6 +1,6 @@
+ import { NextRequest, NextResponse } from "next/server";
+ import { handleUpload, type HandleUploadBody } from "@vercel/blob/client";
+-import { getPatientSessionFromCookies } from "@/lib/auth";
++import { requirePatient } from "@/lib/patient-access";
+ import { prisma } from "@/lib/db";
+ import { MAX_RECORDING_BYTES, recordingPath } from "@/lib/videoStorage";
+ import { readJsonLimited } from "@/lib/request-body";
+@@ -13,12 +13,12 @@
+     const result = await handleUpload({
+       request: req, body,
+       onBeforeGenerateToken: async (pathname) => {
+-        const session = getPatientSessionFromCookies(req.cookies);
+-        if (!session) throw new Error("Not authenticated");
++        const { session, assignment } = await requirePatient(req);
++        if (!assignment.consents.some((c) => c.kind === "VIDEO" && c.choice)) throw new Error("Video consent is required");
+         const match = /^recordings\/([a-zA-Z0-9_-]+)\.webm$/.exec(pathname);
+         if (!match) throw new Error("Invalid path");
+         const recording = await prisma.videoRecording.findFirst({
+-          where: { id: match[1], patientId: session.patientRecordId, status: "PENDING", patient: { status: "ACTIVE" } },
++          where: { id: match[1], patientId: session.patientRecordId, codeAssignmentId: session.codeAssignmentId, status: "PENDING", patient: { status: "ACTIVE" } },
+           select: { id: true, patientId: true },
+         });
+         if (!recording || pathname !== recordingPath(recording.id)) throw new Error("Recording unavailable");
+diff --git a/src/app/api/patient/session/route.ts b/src/app/api/patient/session/route.ts
+--- /dev/null
++++ b/src/app/api/patient/session/route.ts
+@@ -0,0 +1,31 @@
++import { NextRequest, NextResponse } from "next/server";
++import { requirePatient, patientError, PatientAccessError } from "@/lib/patient-access";
++import { prisma } from "@/lib/db";
++import { lockPatient } from "@/lib/patientCode";
++import { readJsonLimited } from "@/lib/request-body";
++export async function GET(req: NextRequest) {
++  try {
++    const { assignment } = await requirePatient(req);
++    return NextResponse.json({ assignmentId: assignment.id, videoConsent: assignment.consents.find((c) => c.kind === "VIDEO")?.choice ?? null,
++      sessionStartedAt: assignment.sessionStartedAt, stimulationStartedAt: assignment.stimulationStartedAt }, { headers: { "Cache-Control": "private, no-store" } });
++  } catch (error) { return patientError(error); }
++}
++export async function POST(req: NextRequest) {
++  try {
++    const { session } = await requirePatient(req);
++    const body = await readJsonLimited(req, 1024) as { event?: string };
++    if (!["INSTRUCTIONS", "STIMULATION"].includes(body?.event ?? "")) throw new PatientAccessError(400, "Invalid session event.");
++    await prisma.$transaction(async (tx) => {
++      await lockPatient(tx, session.patientRecordId);
++      const assignment = await tx.codeAssignment.findUnique({ where: { id: session.codeAssignmentId }, include: { consents: true } });
++      if (!assignment || assignment.patientId !== session.patientRecordId || assignment.status !== "ACTIVE" || assignment.sessionCompletedAt) throw new PatientAccessError(401);
++      if (!assignment.consents.some((c) => c.kind === "STUDY" && c.choice) || !assignment.consents.some((c) => c.kind === "VIDEO")) throw new PatientAccessError(409, "Complete consent first.");
++      const now = new Date();
++      await tx.codeAssignment.update({ where: { id: assignment.id }, data: {
++        sessionStartedAt: assignment.sessionStartedAt ?? now,
++        ...(body.event === "STIMULATION" ? { stimulationStartedAt: assignment.stimulationStartedAt ?? now } : {}),
++      } });
++    });
++    return NextResponse.json({ ok: true });
++  } catch (error) { return patientError(error); }
++}
+diff --git a/src/app/api/patient/survey/route.ts b/src/app/api/patient/survey/route.ts
+--- a/src/app/api/patient/survey/route.ts
++++ b/src/app/api/patient/survey/route.ts
+@@ -1,111 +1,19 @@
+ import { NextRequest, NextResponse } from "next/server";
+-import { getPatientSessionFromCookies } from "@/lib/auth";
+-import { completeTodayCodeForPatient } from "@/lib/patientCode";
+-import { prisma } from "@/lib/db";
+-import { ActivityType } from "@prisma/client";
+-
+-type SurveyBody = {
+-  painScore?: number | string;
+-  itchingScore?: number | string;
+-  headacheScore?: number | string;
+-  fatigueScore?: number | string;
+-  dizzinessScore?: number | string;
+-  otherEffect1Label?: string;
+-  otherEffect1Score?: number | string;
+-  otherEffect2Label?: string;
+-  otherEffect2Score?: number | string;
+-  otherEffect3Label?: string;
+-  otherEffect3Score?: number | string;
+-};
+-
+-function parseIntInRange(value: number | string | undefined, min: number, max: number) {
+-  const parsed = typeof value === "number" ? value : Number.parseInt(String(value ?? ""), 10);
+-  if (!Number.isFinite(parsed) || Number.isNaN(parsed)) return null;
+-  if (parsed < min || parsed > max) return null;
+-  return parsed;
+-}
+-
+-function parseOptionalScore(value: number | string | undefined, min: number, max: number) {
+-  if (value === undefined || value === null || value === "") return null;
+-  return parseIntInRange(value, min, max);
+-}
+-
++import { clearPatientSession } from "@/lib/auth";
++import { requirePatient, patientError } from "@/lib/patient-access";
++import { completeSession } from "@/lib/complete-session";
++import { validatePostSurvey, SurveyValidationError } from "@/lib/survey-validation";
++import { readJsonLimited } from "@/lib/request-body";
+ export async function POST(req: NextRequest) {
+-  const session = getPatientSessionFromCookies(req.cookies);
+-  if (!session) return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
+-
+-  const patient = await prisma.patient.findUnique({ where: { id: session.patientRecordId } });
+-  if (!patient) return NextResponse.json({ error: "Patient not found" }, { status: 401 });
+-
+-  const body = (await req.json().catch(() => ({}))) as SurveyBody;
+-  const painScore = parseIntInRange(body.painScore, 0, 100);
+-  const itchingScore = parseIntInRange(body.itchingScore, 0, 10);
+-  const headacheScore = parseIntInRange(body.headacheScore, 0, 10);
+-  const fatigueScore = parseIntInRange(body.fatigueScore, 0, 10);
+-  const dizzinessScore = parseIntInRange(body.dizzinessScore, 0, 10);
+-
+-  if (
+-    painScore === null ||
+-    itchingScore === null ||
+-    headacheScore === null ||
+-    fatigueScore === null ||
+-    dizzinessScore === null
+-  ) {
+-    return NextResponse.json({ error: "Invalid survey response values." }, { status: 400 });
++  try {
++    const { session } = await requirePatient(req, true);
++    const answers = validatePostSurvey(await readJsonLimited(req, 8192));
++    await completeSession(session, answers);
++    const response = NextResponse.json({ ok: true }, { headers: { "Cache-Control": "private, no-store" } });
++    clearPatientSession(response);
++    return response;
++  } catch (error) {
++    if (error instanceof SurveyValidationError) return NextResponse.json({ error: error.message }, { status: 400 });
++    return patientError(error);
+   }
+-
+-  const otherEffect1Label = body.otherEffect1Label?.trim() || null;
+-  const otherEffect2Label = body.otherEffect2Label?.trim() || null;
+-  const otherEffect3Label = body.otherEffect3Label?.trim() || null;
+-  const otherEffect1Score = parseOptionalScore(body.otherEffect1Score, 0, 10);
+-  const otherEffect2Score = parseOptionalScore(body.otherEffect2Score, 0, 10);
+-  const otherEffect3Score = parseOptionalScore(body.otherEffect3Score, 0, 10);
+-
+-  if (
+-    (body.otherEffect1Score !== undefined && otherEffect1Score === null) ||
+-    (body.otherEffect2Score !== undefined && otherEffect2Score === null) ||
+-    (body.otherEffect3Score !== undefined && otherEffect3Score === null)
+-  ) {
+-    return NextResponse.json({ error: "Invalid side effect severity value." }, { status: 400 });
+-  }
+-
+-  const assignment = await completeTodayCodeForPatient(patient.id);
+-
+-  if (assignment?.id) {
+-    const existing = await prisma.surveyResponse.findFirst({
+-      where: { codeAssignmentId: assignment.id },
+-      select: { id: true },
+-    });
+-    if (existing) {
+-      return NextResponse.json({ error: "Survey already submitted for this session." }, { status: 409 });
+-    }
+-  }
+-
+-  await prisma.surveyResponse.create({
+-    data: {
+-      patientId: patient.id,
+-      codeAssignmentId: assignment?.id ?? null,
+-      painScore,
+-      itchingScore,
+-      headacheScore,
+-      fatigueScore,
+-      dizzinessScore,
+-      otherEffect1Label,
+-      otherEffect1Score,
+-      otherEffect2Label,
+-      otherEffect2Score,
+-      otherEffect3Label,
+-      otherEffect3Score,
+-    },
+-  });
+-
+-  await prisma.patientActivity.create({
+-    data: {
+-      patientId: patient.id,
+-      type: ActivityType.SESSION_COMPLETE,
+-      note: "Submitted survey (session complete)",
+-    },
+-  });
+-
+-  return NextResponse.json({ ok: true });
+ }
+diff --git a/src/app/consent/layout.tsx b/src/app/consent/layout.tsx
+--- /dev/null
++++ b/src/app/consent/layout.tsx
+@@ -0,0 +1,7 @@
++import { requirePatientPage } from "@/lib/patient-access";
++import type { ReactNode } from "react";
++export const dynamic = "force-dynamic";
++export default async function PatientLayout({ children }: { children: ReactNode }) {
++  await requirePatientPage("consent");
++  return children;
++}
+diff --git a/src/app/consent/page.tsx b/src/app/consent/page.tsx
+--- a/src/app/consent/page.tsx
++++ b/src/app/consent/page.tsx
+@@ -4,30 +4,23 @@
+ import { useState } from "react";
+ import { useRequirePatientSession } from "@/hooks/useRequirePatientSession";
+ 
+-const CONSENT_TEXT = `
+-Please read the following information carefully.
++import { CONSENT_TEXT } from "@/lib/consent";
+ 
+-This website will guide you through a neuromodulation treatment. The instructions
+-are designed to help you follow your clinician's recommendations safely.
+-
+-This site does not provide medical diagnosis or replace your healthcare provider.
+-If you feel unwell, unsafe, or unsure at any point, stop the treatment and contact
+-your clinician or emergency services immediately.
+-
+-By checking the box below, you confirm that:
+-- You understand that this is an instructional tool only.
+-- You will follow any safety guidance given by your clinician.
+-- You will stop and seek help if you feel unwell or unsure.
+-`;
+-
+ export default function ConsentPage() {
+   const router = useRouter();
+   const [accepted, setAccepted] = useState(false);
+   useRequirePatientSession();
+ 
+-  const handleContinue = () => {
+-    // TODO: save consent to backend if needed
+-    router.push("/video-recording-start");
++  const [error, setError] = useState<string | null>(null);
++  const [saving, setSaving] = useState(false);
++  const handleContinue = async () => {
++setSaving(true); setError(null);
++    try {
++      const response = await fetch("/api/patient/consent", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ kind: "STUDY", choice: accepted }) });
++      if (!response.ok) throw new Error((await response.json()).error || "Unable to save consent.");
++      router.replace("/video-recording-start");
++    } catch (error) { setError((error as Error).message); }
++    finally { setSaving(false); }
+   };
+ 
+   return (
+@@ -61,10 +54,11 @@
+         </label>
+       </div>
+ 
++      {error && <p role="alert">{error}</p>}
+       <div className="button-row">
+         <button
+           className="btn btn-primary"
+-          disabled={!accepted}
++          disabled={!accepted || saving}
+           onClick={handleContinue}
+         >
+           I Agree and Continue
+diff --git a/src/app/instructions/layout.tsx b/src/app/instructions/layout.tsx
+--- /dev/null
++++ b/src/app/instructions/layout.tsx
+@@ -0,0 +1,7 @@
++import { requirePatientPage } from "@/lib/patient-access";
++import type { ReactNode } from "react";
++export const dynamic = "force-dynamic";
++export default async function PatientLayout({ children }: { children: ReactNode }) {
++  await requirePatientPage("instructions");
++  return children;
++}
+diff --git a/src/app/instructions/page.tsx b/src/app/instructions/page.tsx
+--- a/src/app/instructions/page.tsx
++++ b/src/app/instructions/page.tsx
+@@ -131,7 +131,7 @@
+     code: string | null;
+     status: "loading" | "assigned" | "not_assigned" | "no_code_available" | "unauthenticated" | "error";
+     message?: string;
+-    assignedFor?: string | null;
++    codeId?: string;
+   }>({
+     code: null,
+     status: "loading",
+@@ -143,11 +143,11 @@
+   const [contactLoading, setContactLoading] = useState(false);
+   const [contactError, setContactError] = useState<string | null>(null);
+   const [recordingLatched, setRecordingLatched] = useState(true);
+-  const [recordingAllowed, setRecordingAllowed] = useState(() => {
+-    if (typeof window === "undefined") return true;
+-    return window.localStorage.getItem("videoRecordingConsent") !== "no";
+-  });
+-  useRequirePatientSession();
++  const [recordingAllowed, setRecordingAllowed] = useState(false);
++  const [finishing, setFinishing] = useState(false);
++  const [stepError, setStepError] = useState<string | null>(null);
++  const [savingStep, setSavingStep] = useState(false);
++  const checking = useRequirePatientSession();
+ 
+   const step = STEPS[currentStep];
+   const isFirst = currentStep === 0;
+@@ -155,28 +155,26 @@
+   const isTodayCodeStep = currentStep === 8; // zero-based index for step 9
+   const isRecordingActive = recordingLatched && recordingAllowed;
+ 
+-  const goNext = () => {
+-    if (!isLast) {
+-      setCurrentStep((prev) => prev + 1);
+-    } else {
+-      setRecordingLatched(false);
+-      setTimeout(() => {
+-        router.push("/survey");
+-      }, 100);
++  const enterStep = async (index: number) => {
++    if (index === START_STIM_INDEX) {
++      setSavingStep(true); setStepError(null);
++      try {
++        const response = await fetch("/api/patient/session", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ event: "STIMULATION" }) });
++        if (!response.ok) throw new Error((await response.json()).error || "Unable to save session progress.");
++      } catch (error) { setStepError((error as Error).message); return; }
++      finally { setSavingStep(false); }
+     }
++    setCurrentStep(index);
+   };
+-
++  const goNext = async () => {
++    if (checking || savingStep || finishing) return;
++    if (!isLast) await enterStep(currentStep + 1);
++    else if (!recordingAllowed) router.replace("/survey");
++    else { setFinishing(true); setRecordingLatched(false); }
++  };
+   useEffect(() => {
+-    if (typeof window !== "undefined") {
+-      setRecordingAllowed(window.localStorage.getItem("videoRecordingConsent") !== "no");
+-    }
++    fetch("/api/patient/session", { cache: "no-store" }).then((response) => response.json()).then((session) => setRecordingAllowed(session.videoConsent === true)).catch(() => setRecordingAllowed(false));
+   }, []);
+-
+-  useEffect(() => {
+-    if (!recordingAllowed && recordingLatched) {
+-      setRecordingLatched(false);
+-    }
+-  }, [recordingAllowed, recordingLatched]);
+ 
+   const goBack = () => {
+     if (!isFirst) {
+@@ -185,7 +183,7 @@
+   };
+ 
+   const skipToStartStimulation = () => {
+-    setCurrentStep(START_STIM_INDEX);
++    void enterStep(START_STIM_INDEX);
+   };
+ 
+   const contactTeam = () => {
+@@ -212,7 +210,7 @@
+         throw new Error(json?.error || "Unable to send message.");
+       }
+       setShowContactModal(false);
+-      alert("Your message was sent to the study team.");
++      alert(`Email: ${json.email}. SMS: ${json.sms}.`);
+     } catch (err) {
+       setContactError((err as Error).message);
+     } finally {
+@@ -225,7 +223,7 @@
+     const method = refresh ? "PATCH" : assignIfMissing ? "POST" : "GET";
+     setIsRequestingCode(assignIfMissing || refresh);
+     try {
+-      const res = await fetch("/api/patient/code", { method });
++      const res = await fetch("/api/patient/code", { method, ...(refresh ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ codeId: codeStatus.codeId }) } : {}) });
+       const json = await res.json().catch(() => ({}));
+ 
+       if (res.status === 401) {
+@@ -243,7 +241,7 @@
+ 
+       setCodeStatus({
+         code: json.code ?? null,
+-        assignedFor: json.assignedFor ?? null,
++        codeId: json.codeId,
+         status: json.status ?? "assigned",
+         message:
+           json.status === "assigned"
+@@ -265,6 +263,8 @@
+ 
+   useEffect(() => {
+     fetchTodayCode();
++    // Initial load; refresh requests explicitly pass the latest displayed code ID.
++    // eslint-disable-next-line react-hooks/exhaustive-deps
+   }, []);
+ 
+   const renderTodayCodePanel = () => {
+@@ -315,7 +315,7 @@
+     <div className="instructions-root">
+       <div className="instructions-shell">
+         <aside className="instructions-island">
+-          <RecordingWidget active={isRecordingActive} preview={recordingAllowed} />
++          <RecordingWidget active={isRecordingActive && !checking} preview={recordingAllowed && !checking} onFinished={() => { if (finishing) router.replace("/survey"); }} />
+         </aside>
+ 
+         <div className="instructions-panel">
+@@ -340,6 +340,8 @@
+ 
+           <div className="instructions-header">
+             <h1 className="page-title">tDCS Instructions</h1>
++            {stepError && <p role="alert">⚠ {stepError} <button onClick={() => enterStep(START_STIM_INDEX)}>Retry</button></p>}
++            {finishing && <p role="status">Finishing the recording before opening the survey…</p>}
+             <p className="step-header">
+               Step {currentStep + 1} of {STEPS.length}
+             </p>
+@@ -389,6 +391,7 @@
+             <button
+               type="button"
+               className="btn btn-primary"
++              disabled={checking || savingStep || finishing}
+               onClick={goNext}
+             >
+               {isLast ? "Go to Survey" : "Next"}
+diff --git a/src/app/login/page.tsx b/src/app/login/page.tsx
+--- a/src/app/login/page.tsx
++++ b/src/app/login/page.tsx
+@@ -35,7 +35,7 @@
+         throw new Error(json?.error || "Unable to log in. Please try again.");
+       }
+ 
+-      router.push("/consent");
++      router.replace("/consent");
+     } catch (err) {
+       setError((err as Error).message);
+     } finally {
+diff --git a/src/app/resources/layout.tsx b/src/app/resources/layout.tsx
+--- /dev/null
++++ b/src/app/resources/layout.tsx
+@@ -0,0 +1,7 @@
++import { requirePatientPage } from "@/lib/patient-access";
++import type { ReactNode } from "react";
++export const dynamic = "force-dynamic";
++export default async function PatientLayout({ children }: { children: ReactNode }) {
++  await requirePatientPage("resources");
++  return children;
++}
+diff --git a/src/app/survey/layout.tsx b/src/app/survey/layout.tsx
+--- /dev/null
++++ b/src/app/survey/layout.tsx
+@@ -0,0 +1,7 @@
++import { requirePatientPage } from "@/lib/patient-access";
++import type { ReactNode } from "react";
++export const dynamic = "force-dynamic";
++export default async function PatientLayout({ children }: { children: ReactNode }) {
++  await requirePatientPage("survey");
++  return children;
++}
+diff --git a/src/app/survey/page.tsx b/src/app/survey/page.tsx
+--- a/src/app/survey/page.tsx
++++ b/src/app/survey/page.tsx
+@@ -1,5 +1,6 @@
+ "use client";
+ 
++import { useState } from "react";
+ import { useForm, Controller } from "react-hook-form";
+ import { useRequirePatientSession } from "@/hooks/useRequirePatientSession";
+ import { useRouter } from "next/navigation";
+@@ -27,36 +28,21 @@
+ 
+ export default function SurveyPage() {
+   const router = useRouter();
+-  const { handleSubmit, control, register } = useForm<SurveyFormValues>({
+-    defaultValues: {
+-      painScore: "",
+-      itchingScore: "0",
+-      headacheScore: "0",
+-      fatigueScore: "0",
+-      dizzinessScore: "0",
+-      otherEffect1Label: "",
+-      otherEffect1Score: "0",
+-      otherEffect2Label: "",
+-      otherEffect2Score: "0",
+-      otherEffect3Label: "",
+-      otherEffect3Score: "0",
+-    },
+-  });
++  const { handleSubmit, control, register } = useForm<SurveyFormValues>();
+   useRequirePatientSession();
++  const [error, setError] = useState<string | null>(null);
++  const [saving, setSaving] = useState(false);
+ 
+   const onSubmit = async (data: SurveyFormValues) => {
++    setSaving(true); setError(null);
+     try {
+-      await fetch("/api/patient/survey", {
+-        method: "POST",
+-        headers: { "Content-Type": "application/json" },
+-        body: JSON.stringify(data),
+-      });
+-    } catch (err) {
+-      console.error("Failed to log survey", err);
+-    } finally {
+-      alert("Thank you for completing the survey.");
+-      router.push("/exit");
+-    }
++      const response = await fetch("/api/patient/survey", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) });
++      const result = await response.json();
++      if (!response.ok) throw new Error(result.error || "Unable to submit. Please try again.");
++      router.replace("/exit");
++    } catch (error) { setError((error as Error).message); }
++    finally { setSaving(false); }
++
+   };
+ 
+   return (
+@@ -80,7 +66,6 @@
+             min={0}
+             max={100}
+             step={1}
+-            placeholder="0-100"
+             {...register("painScore", { required: true })}
+           />
+         </div>
+@@ -203,9 +188,10 @@
+           />
+         </div>
+ 
++        {error && <p role="alert" className="form-error">{error}</p>}
+         <div className="button-row">
+-          <button type="submit" className="btn btn-primary">
+-            Submit Survey
++          <button type="submit" className="btn btn-primary" disabled={saving}>
++            {saving ? "Saving…" : error ? "Retry submission" : "Submit Survey"}
+           </button>
+         </div>
+       </form>
+diff --git a/src/app/video-recording-start/layout.tsx b/src/app/video-recording-start/layout.tsx
+--- /dev/null
++++ b/src/app/video-recording-start/layout.tsx
+@@ -0,0 +1,7 @@
++import { requirePatientPage } from "@/lib/patient-access";
++import type { ReactNode } from "react";
++export const dynamic = "force-dynamic";
++export default async function PatientLayout({ children }: { children: ReactNode }) {
++  await requirePatientPage("camera");
++  return children;
++}
+diff --git a/src/app/video-recording-start/page.tsx b/src/app/video-recording-start/page.tsx
+--- a/src/app/video-recording-start/page.tsx
++++ b/src/app/video-recording-start/page.tsx
+@@ -1,146 +1,46 @@
+ "use client";
+-
+ import { useEffect, useRef, useState } from "react";
+ import { useRouter } from "next/navigation";
+ import { useRequirePatientSession } from "@/hooks/useRequirePatientSession";
+-
+-const RECORDING_CONSENT_TEXT = `
+-**TODO**: Please provide consent for video recording.
+-
+-By choosing "Yes" you consent to video recording during the session.
+-If you choose "No", the preview will stop, and you may continue without video.
+-`;
+-
++import { VIDEO_CONSENT_TEXT } from "@/lib/consent";
+ export default function VideoRecordingStartPage() {
+   const router = useRouter();
+-  const [previewEnabled, setPreviewEnabled] = useState(true);
++  const checking = useRequirePatientSession();
++  const [choice, setChoice] = useState<boolean | null>(null);
++  const [error, setError] = useState<string | null>(null);
+   const [cameraError, setCameraError] = useState<string | null>(null);
+-  const [isLoading, setIsLoading] = useState(false);
++  const [saving, setSaving] = useState(false);
+   const videoRef = useRef<HTMLVideoElement | null>(null);
+-  const streamRef = useRef<MediaStream | null>(null);
+-  useRequirePatientSession();
+-
+-  const stopPreview = () => {
+-    if (streamRef.current) {
+-      streamRef.current.getTracks().forEach((track) => track.stop());
+-      streamRef.current = null;
+-    }
+-    if (videoRef.current) {
+-      videoRef.current.srcObject = null;
+-    }
+-  };
+-
+-  const startPreview = async () => {
+-    setIsLoading(true);
+-    setCameraError(null);
++  useEffect(() => {
++    if (choice !== true || checking) return;
++    let cancelled = false;
++    let stream: MediaStream | null = null;
++    navigator.mediaDevices.getUserMedia({ video: true, audio: false }).then((result) => {
++      if (cancelled) { result.getTracks().forEach((track) => track.stop()); return; }
++      stream = result;
++      if (videoRef.current) videoRef.current.srcObject = result;
++    }).catch(() => { if (!cancelled) setCameraError("Camera unavailable. You can continue without a recording."); });
++    return () => { cancelled = true; stream?.getTracks().forEach((track) => track.stop()); };
++  }, [choice, checking]);
++  const save = async () => {
++    setSaving(true); setError(null);
+     try {
+-      const stream = await navigator.mediaDevices.getUserMedia({
+-        video: true,
+-        audio: false,
+-      });
+-      streamRef.current = stream;
+-      if (videoRef.current) {
+-        videoRef.current.srcObject = stream;
+-        videoRef.current.muted = true;
+-        videoRef.current.playsInline = true;
+-        videoRef.current.play().catch(() => {});
+-      }
+-    } catch (err) {
+-      stopPreview();
+-      setPreviewEnabled(false);
+-      setCameraError(
+-        (err as Error)?.message ||
+-          "Camera unavailable. You can continue without a recording."
+-      );
+-    } finally {
+-      setIsLoading(false);
+-    }
++      const response = await fetch("/api/patient/consent", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ kind: "VIDEO", choice }) });
++      if (!response.ok) throw new Error((await response.json()).error || "Unable to save consent.");
++      router.replace("/instructions");
++    } catch (error) { setError((error as Error).message); }
++    finally { setSaving(false); }
+   };
+-
+-  useEffect(() => {
+-    if (typeof window !== "undefined") {
+-      window.localStorage.setItem("videoRecordingConsent", previewEnabled ? "yes" : "no");
+-    }
+-    if (!previewEnabled) {
+-      stopPreview();
+-      return;
+-    }
+-
+-    void startPreview();
+-
+-    return () => {
+-      stopPreview();
+-    };
+-    // Note: startPreview is defined inside component but doesn't need to be in deps
+-    // eslint-disable-next-line react-hooks/exhaustive-deps
+-  }, [previewEnabled]);
+-
+-  const handleContinue = () => {
+-    router.push("/instructions");
+-  };
+-
+-  return (
+-    <div className="video-start-root">
+-      <div className="video-start-header">
+-        <h1 className="page-title">Video Recording Check</h1>
+-        <p className="page-subtitle">
+-          Confirm your camera preview before you start the instructions.
+-        </p>
+-      </div>
+-
+-      <div className="video-start-preview">
+-        <div className="video-start-frame">
+-          <video
+-            ref={videoRef}
+-            autoPlay
+-            playsInline
+-            muted
+-            className="video-start-video"
+-          />
+-          {!previewEnabled && (
+-            <div className="video-start-overlay">Preview is off.</div>
+-          )}
+-          {isLoading && (
+-            <div className="video-start-overlay">Starting camera...</div>
+-          )}
+-        </div>
+-        {cameraError && <div className="video-start-error">{cameraError}</div>}
+-      </div>
+-
+-      <div className="video-start-consent">
+-        {RECORDING_CONSENT_TEXT.split("\n").map((line, idx) =>
+-          line.trim() ? (
+-            <p key={idx}>{line}</p>
+-          ) : (
+-            <div key={idx} style={{ height: "0.5rem" }} />
+-          )
+-        )}
+-      </div>
+-
+-      <div className="video-start-buttons">
+-        <button
+-          className={`btn video-consent-button ${
+-            previewEnabled ? "btn-primary is-active" : "btn-outline"
+-          }`}
+-          onClick={() => setPreviewEnabled(true)}
+-        >
+-          Yes
+-        </button>
+-        <button
+-          className={`btn video-consent-button ${
+-            !previewEnabled ? "btn-primary is-active" : "btn-outline"
+-          }`}
+-          onClick={() => setPreviewEnabled(false)}
+-        >
+-          No
+-        </button>
+-      </div>
+-
+-      <div className="button-row video-start-continue">
+-        <button className="btn btn-primary" onClick={handleContinue}>
+-          Continue to Instructions
+-        </button>
+-      </div>
++  return <div className="video-start-root"><h1 className="page-title">Video Recording Check</h1>
++    <p>{VIDEO_CONSENT_TEXT}</p>
++    <div className="video-start-buttons">
++      <button className="btn btn-outline" aria-pressed={choice === true} onClick={() => setChoice(true)}>Yes</button>
++      <button className="btn btn-outline" aria-pressed={choice === false} onClick={() => setChoice(false)}>No</button>
+     </div>
+-  );
++    {choice === true && <video ref={videoRef} autoPlay muted playsInline className="video-start-video" />}
++    {cameraError && <p role="status">⚠ {cameraError}</p>}
++    {choice === null && <p>Select Yes or No to continue.</p>}
++    {error && <p role="alert">⚠ {error}</p>}
++    <button className="btn btn-primary" disabled={choice === null || saving || checking} onClick={save}>{saving ? "Saving…" : error ? "Retry" : "Continue to Instructions"}</button>
++  </div>;
+ }
+diff --git a/src/components/ContactFailures.tsx b/src/components/ContactFailures.tsx
+--- /dev/null
++++ b/src/components/ContactFailures.tsx
+@@ -0,0 +1,19 @@
++import { requireAdminPage } from "@/lib/admin-access";
++import { prisma } from "@/lib/db";
++import { getStudyTimezone } from "@/lib/patientCode";
++import { formatStudyTime } from "@/lib/study-time";
++export async function ContactFailures() {
++  await requireAdminPage("/admin/contact-delivery-failures");
++  const messages = await prisma.contactMessage.findMany({ where: { OR: [{ deliveredEmail: false }, { deliveredSms: false }] },
++    orderBy: { createdAt: "desc" }, take: 25, include: { patient: { select: { patientId: true } } } });
++  const timezone = await getStudyTimezone();
++  return <section className="admin-panel"><h2>Contact delivery issues</h2>
++    {!messages.length ? <p>✓ No delivery issues.</p> : <div className="table-wrapper"><table className="simple-table"><thead><tr>
++      <th>Time</th><th>Patient ID</th><th>Email</th><th>SMS</th><th>Message</th>
++    </tr></thead><tbody>{messages.map((message) => <tr key={message.id}>
++      <td>{formatStudyTime(message.createdAt, timezone)}</td><td>{message.patient?.patientId ?? "—"}</td>
++      <td>{message.deliveredEmail ? "✓ Sent" : `⚠ ${message.emailError ?? "Not sent"}`}</td>
++      <td>{message.deliveredSms ? "✓ Sent" : `⚠ ${message.smsError ?? "Not sent"}`}</td><td>{message.message}</td>
++    </tr>)}</tbody></table></div>}
++  </section>;
++}
+diff --git a/src/components/RecordingWidget.tsx b/src/components/RecordingWidget.tsx
+--- a/src/components/RecordingWidget.tsx
++++ b/src/components/RecordingWidget.tsx
+@@ -9,6 +9,7 @@
+ type Props = {
+   active: boolean;
+   preview?: boolean;
++  onFinished?: () => void;
+ };
+ 
+ const MAX_RECORDING_BYTES = 300 * 1024 * 1024;
+@@ -24,7 +25,9 @@
+   } catch { return null; }
+ }
+ 
+-export default function RecordingWidget({ active, preview = false }: Props) {
++export default function RecordingWidget({ active, preview = false, onFinished }: Props) {
++  const finishedCallback = useRef(onFinished);
++  useEffect(() => { finishedCallback.current = onFinished; }, [onFinished]);
+   const videoRef = useRef<HTMLVideoElement | null>(null);
+   const streamRef = useRef<MediaStream | null>(null);
+   const recorderRef = useRef<MediaRecorder | null>(null);
+@@ -184,7 +187,7 @@
+       recorder.onstop = () => {
+         cleanupStream();
+         const endTime = new Date();
+-        uploadBlob(chunksRef.current, startedAt, endTime);
++        void uploadBlob(chunksRef.current, startedAt, endTime).finally(() => finishedCallback.current?.());
+       };
+       recorder.start(1000);
+       setStatus("recording");
+@@ -209,6 +212,7 @@
+     if (active && status === "idle") {
+       void startRecording();
+     }
++    if (!active && ["complete", "error", "permission_denied"].includes(status)) finishedCallback.current?.();
+     if (!active && (status === "recording" || status === "starting")) {
+       stopRecording();
+     }
+diff --git a/src/hooks/useRequirePatientSession.ts b/src/hooks/useRequirePatientSession.ts
+--- a/src/hooks/useRequirePatientSession.ts
++++ b/src/hooks/useRequirePatientSession.ts
+@@ -1,32 +1,25 @@
+ "use client";
+-
+ import { useRouter } from "next/navigation";
+ import { useEffect, useState } from "react";
+-
+ export function useRequirePatientSession() {
+   const router = useRouter();
+   const [checking, setChecking] = useState(true);
+-
+   useEffect(() => {
+     let active = true;
+     const check = async () => {
+       try {
+-        const res = await fetch("/api/patient/code", { method: "GET" });
++        const response = await fetch("/api/patient/session", { cache: "no-store" });
+         if (!active) return;
+-        if (res.status === 401) {
+-          router.replace("/login");
+-        }
+-      } catch {
+-        // ignore network errors; allow page to try again
+-      } finally {
+-        if (active) setChecking(false);
+-      }
++        if (response.status === 401) router.replace("/login");
++        if (response.ok) setChecking(false);
++      } catch { /* Keep the flow blocked until the server can confirm access. */ }
+     };
+-    check();
+-    return () => {
+-      active = false;
+-    };
++    const visible = () => { if (document.visibilityState === "visible") void check(); };
++    void check();
++    window.addEventListener("pageshow", check);
++    window.addEventListener("online", check);
++    document.addEventListener("visibilitychange", visible);
++    return () => { active = false; window.removeEventListener("pageshow", check); window.removeEventListener("online", check); document.removeEventListener("visibilitychange", visible); };
+   }, [router]);
+-
+   return checking;
+ }
+diff --git a/src/lib/complete-session.ts b/src/lib/complete-session.ts
+--- /dev/null
++++ b/src/lib/complete-session.ts
+@@ -0,0 +1,23 @@
++import { prisma } from "./db";
++import { lockPatient } from "./patientCode";
++import { PatientAccessError } from "./patient-access";
++import { validatePostSurvey } from "./survey-validation";
++import type { PatientSessionPayload } from "./session";
++export async function completeSession(session: PatientSessionPayload, answers: ReturnType<typeof validatePostSurvey>) {
++  return prisma.$transaction(async (tx) => {
++    await lockPatient(tx, session.patientRecordId);
++    const assignment = await tx.codeAssignment.findFirst({ where: { id: session.codeAssignmentId, patientId: session.patientRecordId, patient: { status: "ACTIVE" } }, include: { consents: true } });
++    if (!assignment) throw new PatientAccessError(401);
++    // Read before changing status. Retries return the original result and never re-log completion.
++    const existing = await tx.surveyResponse.findFirst({ where: { codeAssignmentId: assignment.id }, orderBy: { createdAt: "asc" } });
++    if (existing) return { survey: existing, created: false };
++    if (assignment.status !== "ACTIVE" || assignment.sessionCompletedAt) throw new PatientAccessError(409, "This session is already finished.");
++    if (!assignment.sessionStartedAt || !assignment.stimulationStartedAt || !assignment.consents.some((c) => c.kind === "STUDY" && c.choice)) throw new PatientAccessError(409, "Complete the session instructions first.");
++    const survey = await tx.surveyResponse.create({ data: { ...answers, patientId: session.patientRecordId, codeAssignmentId: assignment.id } });
++    const completedAt = new Date();
++    await tx.codeAssignment.update({ where: { id: assignment.id }, data: { status: "REDEEMED", redeemedAt: completedAt, sessionCompletedAt: completedAt } });
++    await tx.stimulationCode.update({ where: { id: assignment.codeId }, data: { status: "USED" } });
++    await tx.patientActivity.create({ data: { patientId: session.patientRecordId, type: "SESSION_COMPLETE", note: `Session ${assignment.id} completed` } });
++    return { survey, created: true };
++  });
++}
+diff --git a/src/lib/consent.ts b/src/lib/consent.ts
+--- /dev/null
++++ b/src/lib/consent.ts
+@@ -0,0 +1,4 @@
++export const CONSENT_TEXT = "[CONSENT TEXT FROM IRB]";
++export const VIDEO_CONSENT_TEXT = "[VIDEO CONSENT TEXT FROM IRB]";
++export const CONSENT_VERSION = "irb-placeholder-v1";
++export const VIDEO_CONSENT_VERSION = "video-irb-placeholder-v1";
+diff --git a/src/lib/contact-delivery.ts b/src/lib/contact-delivery.ts
+--- /dev/null
++++ b/src/lib/contact-delivery.ts
+@@ -0,0 +1,23 @@
++import { Resend } from "resend";
++import twilio from "twilio";
++export async function deliverContact(email: string, phone: string, patientId: string, message: string) {
++  const emailTask = async () => {
++    if (!process.env.RESEND_API_KEY || !process.env.RESEND_FROM_EMAIL || !email) return false;
++    try {
++      const result = await new Resend(process.env.RESEND_API_KEY).emails.send({ from: process.env.RESEND_FROM_EMAIL,
++        to: email, subject: `Study contact: ${patientId}`, text: `Patient ID: ${patientId}\n\n${message}` });
++      return !result.error && !!result.data?.id;
++    } catch { return false; }
++  };
++  const smsTask = async () => {
++    if (!process.env.TWILIO_ACCOUNT_SID || !process.env.TWILIO_AUTH_TOKEN || !process.env.TWILIO_FROM_NUMBER || !phone) return false;
++    try {
++      const result = await twilio(process.env.TWILIO_ACCOUNT_SID, process.env.TWILIO_AUTH_TOKEN).messages.create({
++        from: process.env.TWILIO_FROM_NUMBER, to: phone, body: `Study contact from ${patientId}: ${message}`,
++      });
++      return !!result.sid && !["failed", "undelivered"].includes(result.status);
++    } catch { return false; }
++  };
++  const [emailSent, smsSent] = await Promise.all([emailTask(), smsTask()]);
++  return { emailSent, smsSent };
++}
+diff --git a/src/lib/patient-access.ts b/src/lib/patient-access.ts
+--- /dev/null
++++ b/src/lib/patient-access.ts
+@@ -0,0 +1,39 @@
++import { NextRequest, NextResponse } from "next/server";
++import { getPatientSession, getPatientSessionFromCookies, clearPatientSession } from "./auth";
++import { prisma } from "./db";
++import { redirect } from "next/navigation";
++import type { PatientSessionPayload } from "./session";
++export class PatientAccessError extends Error {
++  constructor(public status: number, message = "Please sign in again.") { super(message); }
++}
++export async function patientContext(session: PatientSessionPayload | null, allowCompleted = false) {
++  if (!session) throw new PatientAccessError(401);
++  const assignment = await prisma.codeAssignment.findFirst({
++    where: { id: session.codeAssignmentId, patientId: session.patientRecordId, patient: { status: "ACTIVE" } },
++    include: { code: true, consents: true },
++  });
++  if (!assignment || (!allowCompleted && (assignment.status !== "ACTIVE" || assignment.sessionCompletedAt)) ||
++      (allowCompleted && !["ACTIVE", "REDEEMED"].includes(assignment.status))) throw new PatientAccessError(401);
++  return { session, assignment };
++}
++export async function requirePatient(req: NextRequest, allowCompleted = false) {
++  return patientContext(getPatientSessionFromCookies(req.cookies), allowCompleted);
++}
++export function patientError(error: unknown) {
++  const response = NextResponse.json({ error: error instanceof PatientAccessError ? error.message : "Unable to save. Please try again." },
++    { status: error instanceof PatientAccessError ? error.status : 500, headers: { "Cache-Control": "private, no-store" } });
++  if (error instanceof PatientAccessError && error.status === 401) clearPatientSession(response);
++  return response;
++}
++export async function requirePatientPage(stage: "consent" | "camera" | "instructions" | "survey" | "resources") {
++  let context;
++  try { context = await patientContext(await getPatientSession()); }
++  catch (error) { if (error instanceof PatientAccessError) redirect("/login"); throw error; }
++  const { assignment } = context;
++  if (stage !== "consent" && stage !== "resources" && !assignment.consents.some((c) => c.kind === "STUDY" && c.choice)) redirect("/consent");
++  if (["instructions", "survey"].includes(stage) && !assignment.consents.some((c) => c.kind === "VIDEO")) redirect("/video-recording-start");
++  if (stage === "survey" && !assignment.stimulationStartedAt) redirect("/instructions");
++  if (stage === "instructions") await prisma.codeAssignment.updateMany({ where: { id: assignment.id, status: "ACTIVE", sessionStartedAt: null }, data: { sessionStartedAt: new Date() } });
++  return context;
++
++}
+diff --git a/src/lib/patientCode.ts b/src/lib/patientCode.ts
+--- a/src/lib/patientCode.ts
++++ b/src/lib/patientCode.ts
+@@ -1,197 +1,57 @@
+-import {
+-  ActivityType,
+-  AssignmentMode,
+-  CodeAssignment,
+-  CodeAssignmentStatus,
+-  CodeStatus,
+-  StimulationCode,
+-  type Prisma,
+-} from "@prisma/client";
++import { randomInt } from "crypto";
++import { AssignmentMode, CodeAssignment, StimulationCode, type Prisma } from "@prisma/client";
+ import { prisma } from "./db";
+-
+-const DEFAULT_TZ = "America/Phoenix";
+-
+-function startOfTodayInTimeZone(timezone: string) {
+-  const now = new Date();
+-  const localeDate = new Date(now.toLocaleString("en-US", { timeZone: timezone }));
+-  localeDate.setHours(0, 0, 0, 0);
+-  return new Date(Date.UTC(localeDate.getFullYear(), localeDate.getMonth(), localeDate.getDate()));
+-}
+-
++import { studyDateKey } from "./study-time";
+ export type TodayAssignment = CodeAssignment & { code: StimulationCode };
+-
+ export async function getStudyTimezone() {
+-  const settings = await prisma.studySettings.findFirst({
+-    orderBy: { createdAt: "desc" },
+-    select: { timezone: true },
+-  });
+-  return settings?.timezone || DEFAULT_TZ;
++  const settings = await prisma.studySettings.findFirst({ orderBy: { createdAt: "desc" }, select: { timezone: true } });
++  return settings?.timezone || "America/Phoenix";
+ }
+-
++export function studyDay(timezone: string, now = new Date()) {
++  return new Date(`${studyDateKey(now, timezone)}T00:00:00Z`);
++}
++export async function lockPatient(tx: Prisma.TransactionClient, patientId: string) {
++  // Every assignment, consent, step and completion mutation takes this transaction lock.
++  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${patientId}, 0))`;
++}
+ export async function getTodayAssignmentForPatient(patientId: string) {
+-  const timezone = await getStudyTimezone();
+-  const today = startOfTodayInTimeZone(timezone);
+-  return prisma.codeAssignment.findFirst({
+-    where: { patientId, assignedFor: today },
+-    include: { code: true },
+-  });
++  return prisma.codeAssignment.findFirst({ where: { patientId, assignedFor: studyDay(await getStudyTimezone()) }, include: { code: true } });
+ }
+-
+-async function pickAvailableCodeForPatient(
+-  patientId: string,
+-  mode: AssignmentMode,
+-  tx: Prisma.TransactionClient | typeof prisma = prisma
+-) {
+-  const available = await tx.stimulationCode.findMany({
+-    where: { status: CodeStatus.AVAILABLE, patientId },
+-    orderBy:
+-      mode === AssignmentMode.SEQUENTIAL
+-        ? [
+-            { sequenceOrder: "asc" as const },
+-            { createdAt: "asc" as const },
+-          ]
+-        : undefined,
+-  });
+-
+-  if (available.length === 0) return null;
+-  if (mode === AssignmentMode.RANDOM) {
+-    const idx = Math.floor(Math.random() * available.length);
+-    return available[idx];
+-  }
+-  return available[0];
++async function pickCode(tx: Prisma.TransactionClient, patientId: string, mode: AssignmentMode) {
++  const codes = await tx.stimulationCode.findMany({ where: { patientId, status: "AVAILABLE" }, orderBy: [{ sequenceOrder: "asc" }, { createdAt: "asc" }, { id: "asc" }] });
++  return codes.length ? codes[mode === "RANDOM" ? randomInt(codes.length) : 0] : null;
+ }
+-
+ export async function ensureTodayCodeForPatient(patientId: string): Promise<TodayAssignment | null> {
+-  const timezone = await getStudyTimezone();
+-  const today = startOfTodayInTimeZone(timezone);
+-
++  const day = studyDay(await getStudyTimezone());
+   return prisma.$transaction(async (tx) => {
+-    const existing = await tx.codeAssignment.findFirst({
+-      where: { patientId, assignedFor: today },
+-      include: { code: true },
+-    });
++    await lockPatient(tx, patientId);
++    const existing = await tx.codeAssignment.findFirst({ where: { patientId, assignedFor: day }, include: { code: true } });
+     if (existing) return existing;
+-
+-    const settings = await tx.studySettings.findFirst({
+-      orderBy: { createdAt: "desc" },
+-    });
+-    const mode = settings?.assignmentMode ?? AssignmentMode.SEQUENTIAL;
+-
+-    const chosenCode = await pickAvailableCodeForPatient(patientId, mode, tx);
+-    if (!chosenCode) {
+-      return null;
+-    }
+-
+-    const assignment = await tx.codeAssignment.create({
+-      data: {
+-        patientId,
+-        codeId: chosenCode.id,
+-        assignedFor: today,
+-        status: CodeAssignmentStatus.ACTIVE,
+-        modeUsed: mode,
+-      },
+-      include: { code: true },
+-    });
+-
+-    await tx.stimulationCode.update({
+-      where: { id: chosenCode.id },
+-      data: { status: CodeStatus.ASSIGNED },
+-    });
+-
+-    await tx.patientActivity.create({
+-      data: {
+-        patientId,
+-        type: ActivityType.CODE_ASSIGNED,
+-        note: `Assigned code ${chosenCode.code}`,
+-      },
+-    });
+-
++    const mode = (await tx.studySettings.findFirst({ orderBy: { createdAt: "desc" } }))?.assignmentMode ?? "SEQUENTIAL";
++    const code = await pickCode(tx, patientId, mode);
++    if (!code) return null;
++    const claimed = await tx.stimulationCode.updateMany({ where: { id: code.id, status: "AVAILABLE" }, data: { status: "ASSIGNED" } });
++    if (claimed.count !== 1) throw new Error("Code changed. Please retry.");
++    const assignment = await tx.codeAssignment.create({ data: { patientId, codeId: code.id, assignedFor: day, modeUsed: mode }, include: { code: true } });
++    await tx.patientActivity.create({ data: { patientId, type: "CODE_ASSIGNED", note: `Assigned code ${code.code}` } });
+     return assignment;
+   });
+ }
+-
+-export async function refreshTodayCodeForPatient(patientId: string): Promise<TodayAssignment | null> {
+-  const timezone = await getStudyTimezone();
+-  const today = startOfTodayInTimeZone(timezone);
+-
++export async function refreshTodayCodeForPatient(patientId: string, expectedAssignmentId: string, expectedCodeId: string): Promise<TodayAssignment | null> {
+   return prisma.$transaction(async (tx) => {
+-    const existing = await tx.codeAssignment.findFirst({
+-      where: { patientId, assignedFor: today },
+-      include: { code: true },
+-    });
+-    if (!existing) return null;
+-
+-    const settings = await tx.studySettings.findFirst({
+-      orderBy: { createdAt: "desc" },
+-    });
+-    const mode = settings?.assignmentMode ?? AssignmentMode.SEQUENTIAL;
+-
+-    const newCode = await pickAvailableCodeForPatient(patientId, mode, tx);
+-    if (!newCode) return null;
+-
+-    await tx.stimulationCode.update({
+-      where: { id: existing.codeId },
+-      data: { status: CodeStatus.USED },
+-    });
+-
+-    const updated = await tx.codeAssignment.update({
+-      where: { id: existing.id },
+-      data: {
+-        codeId: newCode.id,
+-        assignedAt: new Date(),
+-        status: CodeAssignmentStatus.ACTIVE,
+-        modeUsed: mode,
+-      },
+-      include: { code: true },
+-    });
+-
+-    await tx.stimulationCode.update({
+-      where: { id: newCode.id },
+-      data: { status: CodeStatus.ASSIGNED },
+-    });
+-
+-    await tx.patientActivity.create({
+-      data: {
+-        patientId,
+-        type: ActivityType.CODE_ASSIGNED,
+-        note: `Refreshed code to ${newCode.code}`,
+-      },
+-    });
+-
++    await lockPatient(tx, patientId);
++    const existing = await tx.codeAssignment.findFirst({ where: { id: expectedAssignmentId, patientId }, include: { code: true } });
++    if (!existing || existing.status !== "ACTIVE" || existing.sessionCompletedAt || existing.stimulationStartedAt) return null;
++    // Simultaneous refreshes with the same old code return the already-refreshed assignment.
++    if (existing.codeId !== expectedCodeId) return existing;
++    const mode = (await tx.studySettings.findFirst({ orderBy: { createdAt: "desc" } }))?.assignmentMode ?? "SEQUENTIAL";
++    const code = await pickCode(tx, patientId, mode);
++    if (!code) return null;
++    const claimed = await tx.stimulationCode.updateMany({ where: { id: code.id, status: "AVAILABLE" }, data: { status: "ASSIGNED" } });
++    if (claimed.count !== 1) throw new Error("Code changed. Please retry.");
++    await tx.stimulationCode.update({ where: { id: existing.codeId }, data: { status: "USED" } });
++    const updated = await tx.codeAssignment.update({ where: { id: existing.id }, data: { codeId: code.id, modeUsed: mode }, include: { code: true } });
++    await tx.patientActivity.create({ data: { patientId, type: "CODE_ASSIGNED", note: `Refreshed code to ${code.code}` } });
+     return updated;
+   });
+ }
+-
+-export async function completeTodayCodeForPatient(patientId: string) {
+-  const timezone = await getStudyTimezone();
+-  const today = startOfTodayInTimeZone(timezone);
+-
+-  return prisma.$transaction(async (tx) => {
+-    const assignment = await tx.codeAssignment.findFirst({
+-      where: { patientId, assignedFor: today },
+-      include: { code: true },
+-    });
+-
+-    if (!assignment) return null;
+-
+-    await tx.codeAssignment.update({
+-      where: { id: assignment.id },
+-      data: { status: CodeAssignmentStatus.REDEEMED, redeemedAt: new Date() },
+-    });
+-
+-    await tx.stimulationCode.update({
+-      where: { id: assignment.codeId },
+-      data: { status: CodeStatus.USED },
+-    });
+-
+-    await tx.patientActivity.create({
+-      data: {
+-        patientId,
+-        type: ActivityType.SESSION_COMPLETE,
+-        note: `Completed session with code ${assignment.code.code}`,
+-      },
+-    });
+-
+-    return assignment;
+-  });
+-}
+diff --git a/src/lib/session.ts b/src/lib/session.ts
+--- a/src/lib/session.ts
++++ b/src/lib/session.ts
+@@ -4,6 +4,7 @@
+ export type PatientSessionPayload = {
+   patientRecordId: string;
+   patientId: string;
++  codeAssignmentId: string;
+   iat: number;
+   exp: number;
+ };
+@@ -31,7 +32,7 @@
+   if (!value || typeof value !== "object") return false;
+   const v = value as Record<string, unknown>;
+   return validTimes(v) && typeof v.patientRecordId === "string" && !!v.patientRecordId &&
+-    typeof v.patientId === "string" && !!v.patientId;
++    typeof v.patientId === "string" && !!v.patientId && typeof v.codeAssignmentId === "string" && !!v.codeAssignmentId;
+ }
+ export function sessionTimes() {
+   const iat = Math.floor(Date.now() / 1000);
+diff --git a/src/lib/survey-validation.ts b/src/lib/survey-validation.ts
+--- /dev/null
++++ b/src/lib/survey-validation.ts
+@@ -0,0 +1,30 @@
++export class SurveyValidationError extends Error {}
++export function integerAnswer(value: unknown, min: number, max: number): number | null {
++  if (typeof value !== "number" && (typeof value !== "string" || !/^\d+$/.test(value))) return null;
++  const number = Number(value);
++  return Number.isInteger(number) && number >= min && number <= max ? number : null;
++}
++export function validatePostSurvey(input: unknown) {
++  if (!input || typeof input !== "object" || Array.isArray(input)) throw new SurveyValidationError("Complete all required answers.");
++  const body = input as Record<string, unknown>;
++  const required = (name: string, max = 10) => {
++    const value = integerAnswer(body[name], 0, max);
++    if (value === null) throw new SurveyValidationError(`Answer ${name.replace("Score", "")} using a whole number from 0 to ${max}.`);
++    return value;
++  };
++  const optional = (index: number) => {
++    const label = body[`otherEffect${index}Label`];
++    const score = body[`otherEffect${index}Score`];
++    if (label !== undefined && typeof label !== "string") throw new SurveyValidationError("Invalid other effect description.");
++    const text = typeof label === "string" ? label.trim() : "";
++    if (!text && (score === undefined || score === null || score === "")) return { label: null, score: null };
++    const number = integerAnswer(score, 0, 10);
++    if (!text || text.length > 200 || number === null) throw new SurveyValidationError("Complete both the description and score for each other effect, or clear both.");
++    return { label: text, score: number };
++  };
++  const a = optional(1), b = optional(2), c = optional(3);
++  return { painScore: required("painScore", 100), itchingScore: required("itchingScore"), headacheScore: required("headacheScore"),
++    fatigueScore: required("fatigueScore"), dizzinessScore: required("dizzinessScore"),
++    otherEffect1Label: a.label, otherEffect1Score: a.score, otherEffect2Label: b.label, otherEffect2Score: b.score,
++    otherEffect3Label: c.label, otherEffect3Score: c.score };
++}
+diff --git a/tests/phase1-security.test.cjs b/tests/phase1-security.test.cjs
+--- a/tests/phase1-security.test.cjs
++++ b/tests/phase1-security.test.cjs
+@@ -10,7 +10,9 @@
+ process.env.AUTH_SECRET = "fake-test-secret-not-for-deployment";
+ const now = () => Math.floor(Date.now() / 1000);
+ const admin = (role = "ADMIN") => ({ adminRecordId: "fake-admin", email: "admin@example.test", role, iat: now() - 1, exp: now() + 3600 });
+-const patient = () => ({ patientRecordId: "fake-patient-record", patientId: "FAKE-001", iat: now() - 1, exp: now() + 3600 });
++const patient = () => ({ patientRecordId: "fake-patient-record", patientId: "FAKE-001", codeAssignmentId: "fake-assignment", iat: now() - 1, exp: now() + 3600 });
++const activeContext = { session: patient(), assignment: { id: "fake-assignment", consents: [{ kind: "VIDEO", choice: true }] } };
++const accessMock = { requirePatient: async () => activeContext, patientError: () => Response.json({ error: "Unauthorized" }, { status: 401 }) };
+ const auth = load("src/lib/auth.ts");
+ const edge = load("src/lib/auth-edge.ts");
+ const signed = (payload) => {
+@@ -135,13 +137,14 @@
+   await assert.rejects(readJsonLimited(new Request("https://example.test", { method: "POST", body: JSON.stringify({ data: "x".repeat(100) }) }), 20));
+ });
+ test("anonymous RAG cannot use a supplied patient ID", async () => {
+-  const route = load("src/app/api/chat/rag/route.ts", { "src/lib/auth.ts": { getPatientSessionFromCookies: () => null }, "src/lib/db.ts": { prisma: {} }, "src/lib/rag.ts": {}, "src/lib/patientCode.ts": {} });
++  const route = load("src/app/api/chat/rag/route.ts", { "src/lib/patient-access.ts": { ...accessMock, requirePatient: async () => { throw new Error("unauthorized"); } }, "src/lib/auth.ts": { getPatientSessionFromCookies: () => null }, "src/lib/db.ts": { prisma: {} }, "src/lib/rag.ts": {}, "src/lib/patientCode.ts": {} });
+   const res = await route.POST(request("/api/chat/rag", "POST", { patientContext: { patientId: "FAKE-001" }, messages: [{ role: "user", content: "Hello" }] }));
+   assert.equal(res.status, 401);
+   assert.equal(fs.existsSync("src/app/api/chat/route.ts"), false);
+ });
+ test("RAG rejects overlong and malformed messages before retrieval", async () => {
+   const route = load("src/app/api/chat/rag/route.ts", {
++    "src/lib/patient-access.ts": accessMock,
+     "src/lib/auth.ts": { getPatientSessionFromCookies: patient },
+     "src/lib/db.ts": { prisma: { patient: { findUnique: async () => ({ status: "ACTIVE" }) } } },
+     "src/lib/rag.ts": {}, "src/lib/patientCode.ts": {},
+@@ -152,6 +155,7 @@
+ });
+ test("recording metadata cannot claim UPLOADED or provide storage locations", async () => {
+   const route = load("src/app/api/patient/recordings/route.ts", {
++    "src/lib/patient-access.ts": accessMock,
+     "src/lib/auth.ts": { getPatientSessionFromCookies: patient },
+     "src/lib/db.ts": { prisma: { patient: { findUnique: async () => ({ status: "ACTIVE" }) } } },
+     "src/lib/patientCode.ts": {},
+@@ -164,6 +168,7 @@
+   let options; let updated;
+   const route = load("src/app/api/patient/recordings/upload/route.ts", {
+     "@vercel/blob/client": { handleUpload: async (opts) => { options = opts; return {}; } },
++    "src/lib/patient-access.ts": accessMock,
+     "src/lib/auth.ts": { getPatientSessionFromCookies: patient },
+     "src/lib/db.ts": { prisma: { videoRecording: {
+       findFirst: async ({ where }) => where.id === "fake-recording" && where.patientId === patient().patientRecordId
+@@ -263,6 +268,7 @@
+ test("authenticated RAG ignores another patient ID supplied by the client", async () => {
+   let saved;
+   const route = load("src/app/api/chat/rag/route.ts", {
++    "src/lib/patient-access.ts": accessMock,
+     "src/lib/auth.ts": { getPatientSessionFromCookies: patient },
+     "src/lib/db.ts": { prisma: { patient: { findUnique: async () => ({ status: "ACTIVE" }) }, chatLog: { createMany: async (args) => { saved = args.data; } } } },
+     "src/lib/rag.ts": { retrieveRelevantChunks: async () => [], buildContextWindow: () => "" },
+diff --git a/tests/phase2-correctness.test.cjs b/tests/phase2-correctness.test.cjs
+--- /dev/null
++++ b/tests/phase2-correctness.test.cjs
+@@ -0,0 +1,91 @@
++/* eslint-disable @typescript-eslint/no-require-imports */
++const { test } = require('node:test');
++const assert = require('node:assert/strict');
++const { NextRequest } = require('next/server');
++const { load } = require('./load-ts.cjs');
++const session = { patientRecordId: 'fake-patient', patientId: 'FAKE-002', codeAssignmentId: 'fake-session' };
++const answers = { painScore: '0', itchingScore: '0', headacheScore: '1', fatigueScore: '2', dizzinessScore: '3' };
++const validation = load('src/lib/survey-validation.ts');
++test('required answers never default and whole-number validation is strict', () => {
++  for (const key of Object.keys(answers)) for (const value of [undefined, null, '', ' ', false, '2x', 1.5]) {
++    assert.throws(() => validation.validatePostSurvey({ ...answers, [key]: value }));
++  }
++  assert.equal(validation.validatePostSurvey(answers).painScore, 0);
++});
++test('optional effects require both fields and preserve intentional zero', () => {
++  assert.throws(() => validation.validatePostSurvey({ ...answers, otherEffect1Label: 'Fake effect' }));
++  assert.throws(() => validation.validatePostSurvey({ ...answers, otherEffect1Score: '0' }));
++  assert.equal(validation.validatePostSurvey({ ...answers, otherEffect1Label: 'Fake effect', otherEffect1Score: '0' }).otherEffect1Score, 0);
++  assert.equal(validation.validatePostSurvey(answers).otherEffect1Score, null);
++});
++function completionFixture(fail = false) {
++  let survey = null; let completes = 0; const events = [];
++  const assignment = { id: 'fake-session', patientId: 'fake-patient', status: 'ACTIVE', codeId: 'fake-code', sessionCompletedAt: null,
++    sessionStartedAt: new Date(), stimulationStartedAt: new Date(), consents: [{ kind: 'STUDY', choice: true }] };
++  const tx = {
++    $executeRaw: async () => events.push('lock'),
++    codeAssignment: { findFirst: async () => assignment, update: async ({ data }) => { events.push('redeem'); Object.assign(assignment, data); } },
++    surveyResponse: { findFirst: async () => { events.push('existing'); return survey; }, create: async ({ data }) => { if (fail) throw Error('fake database outage'); survey = { id: 'fake-survey', ...data }; return survey; } },
++    stimulationCode: { update: async () => {} }, patientActivity: { create: async () => { completes++; } },
++  };
++  return { assignment, events, count: () => completes, modules: {
++    'src/lib/db.ts': { prisma: { $transaction: async (callback) => callback(tx) } },
++    'src/lib/patientCode.ts': { lockPatient: async (tx) => tx.$executeRaw() },
++  } };
++}
++test('survey commit and retry produce one completion; duplicate check precedes redemption', async () => {
++  const fixture = completionFixture();
++  const { completeSession } = load('src/lib/complete-session.ts', fixture.modules);
++  const first = await completeSession(session, validation.validatePostSurvey(answers));
++  const retry = await completeSession(session, validation.validatePostSurvey(answers));
++  assert.equal(first.created, true); assert.equal(retry.created, false); assert.equal(fixture.count(), 1);
++  assert.equal(fixture.assignment.status, 'REDEEMED'); assert.ok(fixture.assignment.sessionCompletedAt instanceof Date);
++  assert.deepEqual(fixture.events.slice(0, 3), ['lock', 'existing', 'redeem']);
++});
++test('a failed survey save cannot redeem its code or record completion', async () => {
++  const fixture = completionFixture(true);
++  const { completeSession } = load('src/lib/complete-session.ts', fixture.modules);
++  await assert.rejects(completeSession(session, validation.validatePostSurvey(answers)));
++  assert.equal(fixture.assignment.status, 'ACTIVE'); assert.equal(fixture.count(), 0);
++});
++test('completed session cannot be used for another patient request', async () => {
++  const { patientContext } = load('src/lib/patient-access.ts', { 'src/lib/db.ts': { prisma: { codeAssignment: {
++    findFirst: async ({ where }) => { assert.equal(where.id, session.codeAssignmentId); assert.equal(where.patientId, session.patientRecordId); return { status: 'REDEEMED', sessionCompletedAt: new Date() }; },
++  } } } });
++  await assert.rejects(patientContext(session), (e) => e.status === 401);
++});
++test('study-day assignment boundary follows Phoenix rather than process timezone', () => {
++  const { studyDay } = load('src/lib/patientCode.ts', { 'src/lib/db.ts': { prisma: {} } });
++  assert.equal(studyDay('America/Phoenix', new Date('2026-12-02T06:59:59Z')).toISOString(), '2026-12-01T00:00:00.000Z');
++  assert.equal(studyDay('America/Phoenix', new Date('2026-12-02T07:00:00Z')).toISOString(), '2026-12-02T00:00:00.000Z');
++});
++test('refresh retry with a stale code ID does not consume another code', async () => {
++  const assignment = { id: 'fake-session', codeId: 'already-refreshed', status: 'ACTIVE' };
++  const { refreshTodayCodeForPatient } = load('src/lib/patientCode.ts', { 'src/lib/db.ts': { prisma: {
++    $transaction: async (fn) => fn({ $executeRaw: async () => {}, codeAssignment: { findFirst: async () => assignment } }),
++  } } });
++  assert.deepEqual(await refreshTodayCodeForPatient('fake-patient', 'fake-session', 'old-code'), assignment);
++});
++test('survey response clears the HttpOnly patient cookie only after success', async () => {
++  const route = load('src/app/api/patient/survey/route.ts', {
++    'src/lib/patient-access.ts': { requirePatient: async () => ({ session }), patientError: () => Response.json({}, { status: 500 }) },
++    'src/lib/complete-session.ts': { completeSession: async () => ({ created: true }) },
++  });
++  const response = await route.POST(new NextRequest('https://example.test/api/patient/survey', { method: 'POST', body: JSON.stringify(answers) }));
++  assert.equal(response.status, 200); assert.match(response.headers.get('set-cookie'), /patient_session=;/); assert.match(response.headers.get('set-cookie'), /Max-Age=0/);
++});
++test('contact succeeds if either channel works and persists both failures independently', async () => {
++  for (const [emailSent, smsSent] of [[true, false], [false, true], [false, false]]) {
++    let stored;
++    const route = load('src/app/api/patient/contact/route.ts', {
++      'src/lib/patient-access.ts': { requirePatient: async () => ({ session }), patientError: () => Response.json({}, { status: 500 }) },
++      'src/lib/contact-delivery.ts': { deliverContact: async () => ({ emailSent, smsSent }) },
++      'src/lib/db.ts': { prisma: { contactSettings: { findFirst: async () => ({ studyEmail: 'fake@example.test', studyPhone: '+15555550123' }) },
++        contactMessage: { create: async () => ({ id: 'fake-message' }), update: async ({ data }) => { stored = data; } } } },
++    });
++    const response = await route.POST(new NextRequest('https://example.test/api/patient/contact', { method: 'POST', body: JSON.stringify({ message: 'Fake test message' }) }));
++    assert.equal(response.status, emailSent || smsSent ? 200 : 502);
++    assert.equal(stored.deliveredEmail, emailSent); assert.equal(stored.deliveredSms, smsSent);
++    assert.equal(Boolean(stored.emailError), !emailSent); assert.equal(Boolean(stored.smsError), !smsSent);
++  }
++});

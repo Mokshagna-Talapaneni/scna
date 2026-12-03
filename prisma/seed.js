@@ -38,7 +38,6 @@ async function main() {
         id: "default-contact",
         studyEmail: "studyteam@example.com",
         studyPhone: "+15555550123",
-        assignmentMode: AssignmentMode.SEQUENTIAL,
       },
     }),
   ]);

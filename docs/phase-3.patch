@@ -1,0 +1,1405 @@
+diff --git a/package.json b/package.json
+--- a/package.json
++++ b/package.json
+@@ -9,6 +9,7 @@
+     "lint": "eslint",
+     "test:security": "node --test tests/phase1-security.test.cjs",
+     "test:correctness": "node --test tests/phase2-correctness.test.cjs",
++    "test:study": "node --test tests/phase3-study.test.cjs",
+     "db:up": "docker compose up -d",
+     "db:down": "docker compose down",
+     "db:reset": "docker compose down -v && docker compose up -d",
+diff --git a/prisma/migrations/20261202140000_phase3_study_changes/migration.sql b/prisma/migrations/20261202140000_phase3_study_changes/migration.sql
+--- /dev/null
++++ b/prisma/migrations/20261202140000_phase3_study_changes/migration.sql
+@@ -0,0 +1,34 @@
++-- Nullable only to preserve historical surveys without inventing a burning answer.
++ALTER TABLE "SurveyResponse" ADD COLUMN "burningScore" INTEGER,
++ ADD COLUMN "alertPayload" JSONB, ADD COLUMN "alertDispatchPending" BOOLEAN NOT NULL DEFAULT false;
++ALTER TABLE "SurveyResponse" ADD CONSTRAINT "SurveyResponse_burning_range" CHECK ("burningScore" IS NULL OR "burningScore" BETWEEN 0 AND 10);
++CREATE TABLE "PreTreatmentSurvey" (
++ "id" TEXT NOT NULL PRIMARY KEY, "patientId" TEXT NOT NULL, "codeAssignmentId" TEXT NOT NULL,
++ "kssScore" INTEGER NOT NULL CHECK ("kssScore" BETWEEN 1 AND 9), "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
++ CONSTRAINT "PreTreatmentSurvey_patientId_fkey" FOREIGN KEY ("patientId") REFERENCES "Patient"("id") ON DELETE RESTRICT ON UPDATE CASCADE,
++ CONSTRAINT "PreTreatmentSurvey_codeAssignmentId_fkey" FOREIGN KEY ("codeAssignmentId") REFERENCES "CodeAssignment"("id") ON DELETE RESTRICT ON UPDATE CASCADE
++);
++CREATE UNIQUE INDEX "PreTreatmentSurvey_codeAssignmentId_key" ON "PreTreatmentSurvey"("codeAssignmentId");
++CREATE INDEX "PreTreatmentSurvey_patientId_createdAt_idx" ON "PreTreatmentSurvey"("patientId", "createdAt");
++CREATE TABLE "AlertSettings" (
++ "id" TEXT NOT NULL PRIMARY KEY DEFAULT 'default-alert-settings', "threshold" INTEGER NOT NULL DEFAULT 7 CHECK ("threshold" BETWEEN 1 AND 10),
++ "recipients" TEXT[] NOT NULL DEFAULT ARRAY['clee33@arizona.edu','mokshatalapaneni@arizona.edu']::TEXT[], "updatedAt" TIMESTAMP(3) NOT NULL
++);
++INSERT INTO "AlertSettings" ("id", "updatedAt") VALUES ('default-alert-settings', CURRENT_TIMESTAMP);
++CREATE TYPE "AlertStatus" AS ENUM ('NEW','ACKNOWLEDGED','RESOLVED');
++CREATE TYPE "AlertDeliveryStatus" AS ENUM ('PENDING','SENDING','SENT','FAILED');
++CREATE TABLE "AdverseEventAlert" (
++ "id" TEXT NOT NULL PRIMARY KEY, "patientId" TEXT NOT NULL, "codeAssignmentId" TEXT NOT NULL, "surveyResponseId" TEXT NOT NULL,
++ "item" TEXT NOT NULL, "score" INTEGER NOT NULL CHECK ("score" BETWEEN 0 AND 10), "threshold" INTEGER NOT NULL, "recipients" TEXT[] NOT NULL, "timezone" TEXT NOT NULL,
++ "patientIdentifier" TEXT NOT NULL, "occurredAt" TIMESTAMP(3) NOT NULL, "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, "status" "AlertStatus" NOT NULL DEFAULT 'NEW',
++ "acknowledgedBy" TEXT, "acknowledgedAt" TIMESTAMP(3), "acknowledgementNotes" TEXT, "resolvedBy" TEXT, "resolvedAt" TIMESTAMP(3), "resolutionNotes" TEXT,
++ "deliveryStatus" "AlertDeliveryStatus" NOT NULL DEFAULT 'PENDING', "deliveryError" TEXT, "deliveryAttemptId" TEXT, "deliveryClaimedAt" TIMESTAMP(3),
++ "deliveryAttempts" INTEGER NOT NULL DEFAULT 0, "sentAt" TIMESTAMP(3), "providerMessageId" TEXT,
++ CONSTRAINT "AdverseEventAlert_patientId_fkey" FOREIGN KEY ("patientId") REFERENCES "Patient"("id") ON DELETE RESTRICT ON UPDATE CASCADE,
++ CONSTRAINT "AdverseEventAlert_codeAssignmentId_fkey" FOREIGN KEY ("codeAssignmentId") REFERENCES "CodeAssignment"("id") ON DELETE RESTRICT ON UPDATE CASCADE,
++ CONSTRAINT "AdverseEventAlert_surveyResponseId_fkey" FOREIGN KEY ("surveyResponseId") REFERENCES "SurveyResponse"("id") ON DELETE RESTRICT ON UPDATE CASCADE
++);
++CREATE UNIQUE INDEX "AdverseEventAlert_surveyResponseId_item_key" ON "AdverseEventAlert"("surveyResponseId", "item");
++CREATE INDEX "AdverseEventAlert_status_createdAt_idx" ON "AdverseEventAlert"("status", "createdAt");
++CREATE INDEX "AdverseEventAlert_deliveryStatus_deliveryClaimedAt_idx" ON "AdverseEventAlert"("deliveryStatus", "deliveryClaimedAt");
++CREATE INDEX "AdverseEventAlert_patientId_createdAt_idx" ON "AdverseEventAlert"("patientId", "createdAt");
+diff --git a/prisma/schema.prisma b/prisma/schema.prisma
+--- a/prisma/schema.prisma
++++ b/prisma/schema.prisma
+@@ -70,6 +70,8 @@
+ }
+ 
+ model Patient {
++  preTreatmentSurveys PreTreatmentSurvey[]
++  adverseEventAlerts AdverseEventAlert[]
+   consents         ConsentRecord[]
+   id               String             @id @default(cuid())
+   patientId        String             @unique
+@@ -118,6 +120,8 @@
+ }
+ 
+ model CodeAssignment {
++  preTreatmentSurvey PreTreatmentSurvey?
++  adverseEventAlerts AdverseEventAlert[]
+   sessionStartedAt     DateTime?
+   stimulationStartedAt DateTime?
+   sessionCompletedAt   DateTime?
+@@ -240,6 +244,10 @@
+ }
+ 
+ model SurveyResponse {
++  burningScore Int?
++  alertPayload Json?
++  alertDispatchPending Boolean @default(false)
++  adverseEventAlerts AdverseEventAlert[]
+   id               String   @id @default(cuid())
+   patientId        String
+   codeAssignmentId String?
+@@ -325,3 +333,70 @@
+   @@unique([codeAssignmentId, kind])
+   @@index([patientId, createdAt])
+ }
++
++model PreTreatmentSurvey {
++  id               String @id @default(cuid())
++  patientId        String
++  codeAssignmentId String @unique
++  kssScore         Int
++  createdAt        DateTime @default(now())
++  patient          Patient @relation(fields: [patientId], references: [id])
++  codeAssignment   CodeAssignment @relation(fields: [codeAssignmentId], references: [id])
++  @@index([patientId, createdAt])
++}
++
++model AlertSettings {
++  id         String @id @default("default-alert-settings")
++  threshold  Int @default(7)
++  recipients String[] @default(["clee33@arizona.edu", "mokshatalapaneni@arizona.edu"])
++  updatedAt  DateTime @updatedAt
++}
++
++enum AlertStatus {
++  NEW
++  ACKNOWLEDGED
++  RESOLVED
++}
++
++enum AlertDeliveryStatus {
++  PENDING
++  SENDING
++  SENT
++  FAILED
++}
++
++model AdverseEventAlert {
++  id                   String @id @default(cuid())
++  patientId            String
++  codeAssignmentId     String
++  surveyResponseId     String
++  item                 String
++  score                Int
++  threshold            Int
++  recipients           String[]
++  timezone             String
++  patientIdentifier    String
++  occurredAt           DateTime
++  createdAt            DateTime @default(now())
++  status               AlertStatus @default(NEW)
++  acknowledgedBy       String?
++  acknowledgedAt       DateTime?
++  acknowledgementNotes String?
++  resolvedBy           String?
++  resolvedAt           DateTime?
++  resolutionNotes      String?
++  deliveryStatus       AlertDeliveryStatus @default(PENDING)
++  deliveryError        String?
++  deliveryAttemptId    String?
++  deliveryClaimedAt    DateTime?
++  deliveryAttempts     Int @default(0)
++  sentAt               DateTime?
++  providerMessageId    String?
++  patient              Patient @relation(fields: [patientId], references: [id])
++  codeAssignment       CodeAssignment @relation(fields: [codeAssignmentId], references: [id])
++  surveyResponse       SurveyResponse @relation(fields: [surveyResponseId], references: [id])
++  @@unique([surveyResponseId, item])
++  @@index([status, createdAt])
++  @@index([deliveryStatus, deliveryClaimedAt])
++  @@index([patientId, createdAt])
++}
+diff --git a/src/app/admin/(protected)/activity/page.tsx b/src/app/admin/(protected)/activity/page.tsx
+--- a/src/app/admin/(protected)/activity/page.tsx
++++ b/src/app/admin/(protected)/activity/page.tsx
+@@ -13,6 +13,7 @@
+   headacheScore: number;
+   fatigueScore: number;
+   dizzinessScore: number;
++  burningScore: number | null;
+   otherEffect1Label: string | null;
+   otherEffect1Score: number | null;
+   otherEffect2Label: string | null;
+@@ -24,6 +25,7 @@
+ type SessionRow = {
+   id: string;
+   assignedFor: string;
++  kssScore: number | null;
+   assignedAt: string;
+   sessionStartedAt: string | null;
+   stimulationStartedAt: string | null;
+@@ -47,7 +49,7 @@
+ 
+ function summarizeSurvey(survey: SurveySummary) {
+   if (!survey) return "—";
+-  const base = `Pain ${survey.painScore}; Itching ${survey.itchingScore}; Headache ${survey.headacheScore}; Fatigue ${survey.fatigueScore}; Dizziness ${survey.dizzinessScore}`;
++  const base = `Pain ${survey.painScore}; Itching ${survey.itchingScore}; Headache ${survey.headacheScore}; Fatigue ${survey.fatigueScore}; Dizziness ${survey.dizzinessScore}; Burning sensation ${survey.burningScore ?? "—"}`;
+   const extras = (
+     [
+       [survey.otherEffect1Label, survey.otherEffect1Score],
+@@ -245,7 +247,7 @@
+         <table className="simple-table">
+           <thead>
+             <tr>
+-              <th>Session started</th><th>Stimulation started</th><th>Completed</th>
++              <th>Session started</th><th>Stimulation started</th><th>Completed</th><th>KSS</th>
+               <th>Patient</th>
+               <th>Code</th>
+               {mode === "overview" && (
+@@ -261,7 +263,7 @@
+                   <th>Itching</th>
+                   <th>Headache</th>
+                   <th>Fatigue</th>
+-                  <th>Dizziness</th>
++                  <th>Dizziness</th><th>Burning sensation</th>
+                   <th>Other effects</th>
+                   <th></th>
+                 </>
+@@ -283,7 +285,7 @@
+           <tbody>
+             {rows.map((row) => (
+               <tr key={row.id}>
+-                <td>{row.time}</td><td>{formatStudyTime(row.session.stimulationStartedAt, timezone)}</td><td>{formatStudyTime(row.session.sessionCompletedAt, timezone)}</td>
++                <td>{row.time}</td><td>{formatStudyTime(row.session.stimulationStartedAt, timezone)}</td><td>{formatStudyTime(row.session.sessionCompletedAt, timezone)}</td><td>{row.session.kssScore ?? "—"}</td>
+                 <td>{row.patient}</td>
+                 <td>{row.code}</td>
+                 {mode === "overview" && (
+@@ -307,7 +309,7 @@
+                     <td>{row.surveyData?.itchingScore ?? "—"}</td>
+                     <td>{row.surveyData?.headacheScore ?? "—"}</td>
+                     <td>{row.surveyData?.fatigueScore ?? "—"}</td>
+-                    <td>{row.surveyData?.dizzinessScore ?? "—"}</td>
++                    <td>{row.surveyData?.dizzinessScore ?? "—"}</td><td>{row.surveyData?.burningScore ?? "—"}</td>
+                     <td style={{ whiteSpace: "pre-wrap" }}>{formatOtherEffects(row.surveyData)}</td>
+                     <td>
+                       {row.surveyAvailable ? (
+diff --git a/src/app/admin/(protected)/alert-settings/layout.tsx b/src/app/admin/(protected)/alert-settings/layout.tsx
+--- /dev/null
++++ b/src/app/admin/(protected)/alert-settings/layout.tsx
+@@ -0,0 +1,6 @@
++import { requireAdminPage } from "@/lib/admin-access";
++import type { ReactNode } from "react";
++export default async function AlertSettingsLayout({ children }: { children: ReactNode }) {
++  await requireAdminPage("/admin/alert-settings", ["ADMIN"]);
++  return children;
++}
+diff --git a/src/app/admin/(protected)/alert-settings/page.tsx b/src/app/admin/(protected)/alert-settings/page.tsx
+--- /dev/null
++++ b/src/app/admin/(protected)/alert-settings/page.tsx
+@@ -0,0 +1,30 @@
++"use client";
++import { useEffect, useState } from "react";
++export default function AlertSettingsPage() {
++  const [threshold, setThreshold] = useState("");
++  const [recipients, setRecipients] = useState("");
++  const [message, setMessage] = useState("");
++  const [busy, setBusy] = useState(true);
++  useEffect(() => {
++    fetch("/api/admin/alert-settings").then(async (response) => {
++      const result = await response.json(); if (!response.ok) throw new Error(result.error);
++      setThreshold(String(result.settings.threshold)); setRecipients(result.settings.recipients.join("\n"));
++    }).catch(() => setMessage("⚠ Unable to load settings. Refresh to try again.")).finally(() => setBusy(false));
++  }, []);
++  return <div className="admin-panel"><h1>Adverse-effect alert settings</h1>
++    <p>These settings apply to new after-treatment surveys. KSS never generates alerts. Existing queued alerts retain their original settings.</p>
++    <form className="stacked-form" onSubmit={async (event) => {
++      event.preventDefault(); setBusy(true); setMessage("");
++      try {
++        const response = await fetch("/api/admin/alert-settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ threshold: Number(threshold), recipients: recipients.split(/[,\n]/).map((email) => email.trim()).filter(Boolean) }) });
++        if (!response.ok) throw new Error((await response.json()).error || "Unable to save.");
++        setMessage("✓ Settings saved.");
++      } catch (error) { setMessage(`⚠ ${(error as Error).message}`); }
++      finally { setBusy(false); }
++    }}>
++      <label>Threshold (inclusive)<input className="form-input" type="number" min={1} max={10} step={1} required value={threshold} onChange={(e) => setThreshold(e.target.value)} /></label>
++      <label>Email recipients (one per line)<textarea className="form-input" rows={5} required value={recipients} onChange={(e) => setRecipients(e.target.value)} /></label>
++      <button disabled={busy} className="btn btn-primary">Save settings</button><p role="status">{message}</p>
++    </form>
++  </div>;
++}
+diff --git a/src/app/admin/(protected)/page.tsx b/src/app/admin/(protected)/page.tsx
+--- a/src/app/admin/(protected)/page.tsx
++++ b/src/app/admin/(protected)/page.tsx
+@@ -1,3 +1,4 @@
++import { AlertInbox } from "@/components/AlertInbox";
+ import { ContactFailures } from "@/components/ContactFailures";
+ import { getStudyTimezone } from "@/lib/patientCode";
+ import { formatStudyTime } from "@/lib/study-time";
+@@ -59,6 +60,7 @@
+ 
+   return (
+     <div className="admin-stack">
++      <AlertInbox />
+       <ContactFailures />
+       <div className="admin-panel">
+         <h1 className="page-title">Admin Home</h1>
+diff --git a/src/app/admin/(protected)/surveys/page.tsx b/src/app/admin/(protected)/surveys/page.tsx
+--- a/src/app/admin/(protected)/surveys/page.tsx
++++ b/src/app/admin/(protected)/surveys/page.tsx
+@@ -15,6 +15,8 @@
+   headacheScore: number;
+   fatigueScore: number;
+   dizzinessScore: number;
++  burningScore: number | null;
++  codeAssignment?: { preTreatmentSurvey: { kssScore: number } | null } | null;
+   otherEffect1Label?: string | null;
+   otherEffect1Score?: number | null;
+   otherEffect2Label?: string | null;
+@@ -141,7 +143,7 @@
+               <th>Itching</th>
+               <th>Headache</th>
+               <th>Fatigue</th>
+-              <th>Dizziness</th>
++              <th>Dizziness</th><th>Burning sensation</th><th>KSS</th>
+               <th>Other effects</th>
+             </tr>
+           </thead>
+@@ -154,7 +156,7 @@
+                 <td>{survey.itchingScore}</td>
+                 <td>{survey.headacheScore}</td>
+                 <td>{survey.fatigueScore}</td>
+-                <td>{survey.dizzinessScore}</td>
++                <td>{survey.dizzinessScore}</td><td>{survey.burningScore ?? "—"}</td><td>{survey.codeAssignment?.preTreatmentSurvey?.kssScore ?? "—"}</td>
+                 <td>
+                   {[1, 2, 3].map((idx) => {
+                     const label = survey[`otherEffect${idx}Label` as keyof SurveyRow] as string | null | undefined;
+diff --git a/src/app/admin/(protected)/users/[id]/page.tsx b/src/app/admin/(protected)/users/[id]/page.tsx
+--- a/src/app/admin/(protected)/users/[id]/page.tsx
++++ b/src/app/admin/(protected)/users/[id]/page.tsx
+@@ -45,7 +45,7 @@
+     where: { id },
+     include: {
+       codes: { select: { status: true } },
+-      codeAssignments: { select: { sessionStartedAt: true, stimulationStartedAt: true, sessionCompletedAt: true, assignedFor: true, code: { select: { code: true } } }, orderBy: { assignedFor: "desc" }, take: 20 },
++      codeAssignments: { select: { preTreatmentSurvey: { select: { kssScore: true } }, surveyResponses: { select: { painScore: true, itchingScore: true, headacheScore: true, fatigueScore: true, dizzinessScore: true, burningScore: true }, take: 1, orderBy: { createdAt: "desc" } }, sessionStartedAt: true, stimulationStartedAt: true, sessionCompletedAt: true, assignedFor: true, code: { select: { code: true } } }, orderBy: { assignedFor: "desc" }, take: 20 },
+       activities: { select: { createdAt: true, type: true }, orderBy: { createdAt: "desc" }, take: 200 },
+     },
+   });
+@@ -96,14 +96,14 @@
+           <table className="simple-table">
+             <thead>
+               <tr>
+-                <th>Session started</th><th>Stimulation started</th><th>Completed</th>
++                <th>Session started</th><th>Stimulation started</th><th>Completed</th><th>KSS</th><th>Survey scores</th>
+                 <th>Code</th>
+               </tr>
+             </thead>
+             <tbody>
+               {patient.codeAssignments.map((a, idx) => (
+                 <tr key={idx}>
+-                  <td>{formatStudyTime(a.sessionStartedAt, timezone)}</td><td>{formatStudyTime(a.stimulationStartedAt, timezone)}</td><td>{formatStudyTime(a.sessionCompletedAt, timezone)}</td>
++                  <td>{formatStudyTime(a.sessionStartedAt, timezone)}</td><td>{formatStudyTime(a.stimulationStartedAt, timezone)}</td><td>{formatStudyTime(a.sessionCompletedAt, timezone)}</td><td>{a.preTreatmentSurvey?.kssScore ?? "—"}</td><td>{a.surveyResponses[0] ? Object.entries(a.surveyResponses[0]).map(([key, value]) => `${key.replace("Score", "")}: ${value ?? "—"}`).join("; ") : "—"}</td>
+                   <td>{a.code.code}</td>
+                 </tr>
+               ))}
+diff --git a/src/app/api/admin/activity/route.ts b/src/app/api/admin/activity/route.ts
+--- a/src/app/api/admin/activity/route.ts
++++ b/src/app/api/admin/activity/route.ts
+@@ -30,6 +30,7 @@
+       orderBy: { assignedFor: "desc" },
+       take: limit,
+       include: {
++        preTreatmentSurvey: { select: { kssScore: true } },
+         patient: { select: { id: true, patientId: true, firstName: true, lastName: true } },
+         code: { select: { code: true } },
+         _count: { select: { recordings: true, chatLogs: true, surveyResponses: true } },
+@@ -50,6 +51,7 @@
+             headacheScore: true,
+             fatigueScore: true,
+             dizzinessScore: true,
++            burningScore: true,
+             otherEffect1Label: true,
+             otherEffect1Score: true,
+             otherEffect2Label: true,
+@@ -67,6 +69,7 @@
+       return ({
+       id: assignment.id,
+       assignedFor: assignment.assignedFor,
++      kssScore: assignment.preTreatmentSurvey?.kssScore ?? null,
+       assignedAt: assignment.assignedAt,
+       sessionStartedAt: assignment.sessionStartedAt,
+       stimulationStartedAt: assignment.stimulationStartedAt,
+diff --git a/src/app/api/admin/alert-settings/route.ts b/src/app/api/admin/alert-settings/route.ts
+--- /dev/null
++++ b/src/app/api/admin/alert-settings/route.ts
+@@ -0,0 +1,18 @@
++import { NextRequest, NextResponse } from "next/server";
++import { prisma } from "@/lib/db";
++import { withAdmin } from "@/lib/admin-access";
++import { DEFAULT_ALERT_SETTINGS, validateAlertSettings } from "@/lib/alert-rules";
++import { readJsonLimited } from "@/lib/request-body";
++async function handleGET() {
++  const settings = await prisma.alertSettings.findUnique({ where: { id: "default-alert-settings" } }) ?? DEFAULT_ALERT_SETTINGS;
++  return NextResponse.json({ settings });
++}
++async function handlePUT(req: NextRequest) {
++  let settings;
++  try { settings = validateAlertSettings(await readJsonLimited(req, 4096)); }
++  catch (error) { return NextResponse.json({ error: error instanceof Error ? error.message : "Invalid settings." }, { status: 400 }); }
++  await prisma.alertSettings.upsert({ where: { id: "default-alert-settings" }, create: { id: "default-alert-settings", ...settings }, update: settings });
++  return NextResponse.json({ ok: true });
++}
++export const GET = withAdmin(["ADMIN"], "VIEW", handleGET);
++export const PUT = withAdmin(["ADMIN"], "EDIT_ALERT_SETTINGS", handlePUT);
+diff --git a/src/app/api/admin/alerts/[id]/route.ts b/src/app/api/admin/alerts/[id]/route.ts
+--- /dev/null
++++ b/src/app/api/admin/alerts/[id]/route.ts
+@@ -0,0 +1,16 @@
++import { NextRequest, NextResponse } from "next/server";
++import { prisma } from "@/lib/db";
++import { withAdmin, ALL_ADMIN_ROLES, requireRole } from "@/lib/admin-access";
++import { readJsonLimited } from "@/lib/request-body";
++async function handlePATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
++  const actor = await requireRole();
++  const { id } = await params;
++  const body = await readJsonLimited(req, 8192) as { status?: string; notes?: string };
++  if (!body || !["ACKNOWLEDGED", "RESOLVED"].includes(body.status ?? "") || typeof body.notes !== "string" || body.notes.length > 2000) return NextResponse.json({ error: "Provide a valid transition and notes of at most 2000 characters." }, { status: 400 });
++  const acknowledging = body.status === "ACKNOWLEDGED";
++  const changed = await prisma.adverseEventAlert.updateMany({ where: { id, status: acknowledging ? "NEW" : "ACKNOWLEDGED" }, data: acknowledging
++    ? { status: "ACKNOWLEDGED", acknowledgedBy: actor.adminRecordId, acknowledgedAt: new Date(), acknowledgementNotes: body.notes.trim() }
++    : { status: "RESOLVED", resolvedBy: actor.adminRecordId, resolvedAt: new Date(), resolutionNotes: body.notes.trim() } });
++  return changed.count === 1 ? NextResponse.json({ ok: true }) : NextResponse.json({ error: "The alert has changed. Reload before continuing." }, { status: 409 });
++}
++export const PATCH = withAdmin(ALL_ADMIN_ROLES, "UPDATE_ALERT_WORKFLOW", handlePATCH);
+diff --git a/src/app/api/admin/alerts/process/route.ts b/src/app/api/admin/alerts/process/route.ts
+--- /dev/null
++++ b/src/app/api/admin/alerts/process/route.ts
+@@ -0,0 +1,12 @@
++import { after, NextResponse } from "next/server";
++import { prisma } from "@/lib/db";
++import { withAdmin } from "@/lib/admin-access";
++import { processSurveyAlerts, deliverAlert } from "@/lib/alert-delivery";
++export const maxDuration = 60;
++async function handlePOST() {
++  const pending = await prisma.surveyResponse.findMany({ where: { alertDispatchPending: true }, select: { id: true }, take: 10 });
++  const retry = await prisma.adverseEventAlert.findMany({ where: { OR: [{ deliveryStatus: { in: ["PENDING", "FAILED"] } }, { deliveryStatus: "SENDING", deliveryClaimedAt: { lt: new Date(Date.now() - 10 * 60 * 1000) } }] }, select: { id: true }, take: 10 });
++  after(async () => { await Promise.allSettled([...pending.map((s) => processSurveyAlerts(s.id)), ...retry.map((a) => deliverAlert(a.id))]); });
++  return NextResponse.json({ ok: true, queued: pending.length + retry.length });
++}
++export const POST = withAdmin(["ADMIN"], "RETRY_ALERT_DELIVERY", handlePOST);
+diff --git a/src/app/api/admin/alerts/route.ts b/src/app/api/admin/alerts/route.ts
+--- /dev/null
++++ b/src/app/api/admin/alerts/route.ts
+@@ -0,0 +1,11 @@
++import { NextRequest, NextResponse } from "next/server";
++import { prisma } from "@/lib/db";
++import { withAdmin, ALL_ADMIN_ROLES } from "@/lib/admin-access";
++async function handleGET(req: NextRequest) {
++  const status = req.nextUrl.searchParams.get("status");
++  if (status && !["OPEN", "NEW", "ACKNOWLEDGED", "RESOLVED"].includes(status)) return NextResponse.json({ error: "Invalid status." }, { status: 400 });
++  const alerts = await prisma.adverseEventAlert.findMany({ where: status === "OPEN" ? { status: { in: ["NEW", "ACKNOWLEDGED"] } } : status ? { status: status as "NEW" | "ACKNOWLEDGED" | "RESOLVED" } : {}, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 100, ...(req.nextUrl.searchParams.get("cursor") ? { cursor: { id: req.nextUrl.searchParams.get("cursor")! }, skip: 1 } : {}) });
++  const pending = await prisma.surveyResponse.count({ where: { alertDispatchPending: true } });
++  return NextResponse.json({ alerts, pending, nextCursor: alerts.length === 100 ? alerts[99].id : null });
++}
++export const GET = withAdmin(ALL_ADMIN_ROLES, "VIEW", handleGET);
+diff --git a/src/app/api/admin/surveys/route.ts b/src/app/api/admin/surveys/route.ts
+--- a/src/app/api/admin/surveys/route.ts
++++ b/src/app/api/admin/surveys/route.ts
+@@ -33,13 +33,14 @@
+       take: limit,
+       select: {
+         id: true,
+-        codeAssignment: { select: { sessionStartedAt: true, stimulationStartedAt: true, sessionCompletedAt: true } },
++        codeAssignment: { select: { preTreatmentSurvey: { select: { kssScore: true } }, sessionStartedAt: true, stimulationStartedAt: true, sessionCompletedAt: true } },
+         createdAt: true,
+         painScore: true,
+         itchingScore: true,
+         headacheScore: true,
+         fatigueScore: true,
+         dizzinessScore: true,
++        burningScore: true,
+         otherEffect1Label: true,
+         otherEffect1Score: true,
+         otherEffect2Label: true,
+diff --git a/src/app/api/patient/pre-treatment-survey/route.ts b/src/app/api/patient/pre-treatment-survey/route.ts
+--- /dev/null
++++ b/src/app/api/patient/pre-treatment-survey/route.ts
+@@ -0,0 +1,29 @@
++import { NextRequest, NextResponse } from "next/server";
++import { prisma } from "@/lib/db";
++import { requirePatient, patientError, PatientAccessError } from "@/lib/patient-access";
++import { lockPatient } from "@/lib/patientCode";
++import { validateKss, SurveyValidationError } from "@/lib/survey-validation";
++import { readJsonLimited } from "@/lib/request-body";
++export async function POST(req: NextRequest) {
++  try {
++    const { session } = await requirePatient(req);
++    const kssScore = validateKss(await readJsonLimited(req, 1024));
++    await prisma.$transaction(async (tx) => {
++      await lockPatient(tx, session.patientRecordId);
++      const assignment = await tx.codeAssignment.findFirst({ where: { id: session.codeAssignmentId, patientId: session.patientRecordId }, include: { consents: true, preTreatmentSurvey: true } });
++      if (!assignment || assignment.status !== "ACTIVE" || assignment.sessionCompletedAt) throw new PatientAccessError(401);
++      if (assignment.preTreatmentSurvey) {
++        if (assignment.preTreatmentSurvey.kssScore !== kssScore) throw new PatientAccessError(409, "This survey was already submitted. Please continue to the instructions.");
++        return;
++      }
++      if (assignment.stimulationStartedAt) throw new PatientAccessError(409, "The before-treatment survey must be completed before stimulation.");
++      if (!assignment.consents.some((c) => c.kind === "STUDY" && c.choice) || !assignment.consents.some((c) => c.kind === "VIDEO")) throw new PatientAccessError(409, "Complete consent first.");
++      await tx.preTreatmentSurvey.create({ data: { patientId: session.patientRecordId, codeAssignmentId: assignment.id, kssScore } });
++      // KSS is recorded only. It must never create an alert or trigger a message.
++    });
++    return NextResponse.json({ ok: true });
++  } catch (error) {
++    if (error instanceof SurveyValidationError) return NextResponse.json({ error: error.message }, { status: 400 });
++    return patientError(error);
++  }
++}
+diff --git a/src/app/api/patient/recordings/route.ts b/src/app/api/patient/recordings/route.ts
+--- a/src/app/api/patient/recordings/route.ts
++++ b/src/app/api/patient/recordings/route.ts
+@@ -1,18 +1,14 @@
+ import { NextRequest, NextResponse } from "next/server";
+-import { getPatientSessionFromCookies } from "@/lib/auth";
+ import { prisma } from "@/lib/db";
+ import { recordingPath } from "@/lib/videoStorage";
+-import { requirePatient } from "@/lib/patient-access";
++import { requirePatient, patientError } from "@/lib/patient-access";
+ import { readJsonLimited } from "@/lib/request-body";
+ 
+ export const runtime = "nodejs";
+ 
+ export async function POST(req: NextRequest) {
+-  const session = getPatientSessionFromCookies(req.cookies);
+-  if (!session) return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
+   try {
+-    const patient = await prisma.patient.findUnique({ where: { id: session.patientRecordId }, select: { status: true } });
+-    if (!patient || patient.status !== "ACTIVE") return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
++    const { session, assignment } = await requirePatient(req);
+     const body = await readJsonLimited(req, 4096) as Record<string, unknown>;
+     if (!body || typeof body !== "object" || "storageKey" in body || "storageUrl" in body || "video" in body ||
+         !["PENDING", "FAILED", "PERMISSION_DENIED"].includes(String(body.status))) {
+@@ -29,7 +25,6 @@
+       if (updated.count === 1) await prisma.patientActivity.create({ data: { patientId: session.patientRecordId, type: "RECORDING_FAILED", note: `Recording ${body.recordingId}: ${status}` } });
+       return NextResponse.json({ ok: updated.count === 1 });
+     }
+-    const { assignment } = await requirePatient(req);
+     if (!assignment || assignment.status !== "ACTIVE") return NextResponse.json({ error: "No active session." }, { status: 409 });
+     if (status === "PENDING" && !assignment.consents.some((c) => c.kind === "VIDEO" && c.choice)) return NextResponse.json({ error: "Video consent is required." }, { status: 403 });
+     const startedAt = typeof body.startedAt === "string" ? new Date(body.startedAt) : new Date();
+@@ -46,20 +41,19 @@
+     if (status !== "PENDING") await prisma.patientActivity.create({ data: { patientId: session.patientRecordId, type: "RECORDING_FAILED", note: `Recording ${recording.id}: ${status}` } });
+     return NextResponse.json({ ok: true, recordingId: recording.id, pathname: recordingPath(recording.id), status },
+       { headers: { "Cache-Control": "private, no-store" } });
+-  } catch {
+-    return NextResponse.json({ error: "Unable to save recording." }, { status: 400 });
+-  }
++  } catch (error) { return patientError(error); }
+ }
+ 
+ // The browser waits for the signed Blob completion callback, rather than claiming success.
+ export async function GET(req: NextRequest) {
+-  const session = getPatientSessionFromCookies(req.cookies);
+-  if (!session) return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
++  try {
++  const { session } = await requirePatient(req);
+   const id = req.nextUrl.searchParams.get("id");
+   if (!id) return NextResponse.json({ error: "Missing recording ID." }, { status: 400 });
+   const recording = await prisma.videoRecording.findFirst({
+-    where: { id, patientId: session.patientRecordId }, select: { status: true },
++    where: { id, patientId: session.patientRecordId, codeAssignmentId: session.codeAssignmentId }, select: { status: true },
+   });
+   return NextResponse.json(recording ?? { error: "Not found" },
+     { status: recording ? 200 : 404, headers: { "Cache-Control": "private, no-store" } });
++  } catch (error) { return patientError(error); }
+ }
+diff --git a/src/app/api/patient/session/route.ts b/src/app/api/patient/session/route.ts
+--- a/src/app/api/patient/session/route.ts
++++ b/src/app/api/patient/session/route.ts
+@@ -17,9 +17,10 @@
+     if (!["INSTRUCTIONS", "STIMULATION"].includes(body?.event ?? "")) throw new PatientAccessError(400, "Invalid session event.");
+     await prisma.$transaction(async (tx) => {
+       await lockPatient(tx, session.patientRecordId);
+-      const assignment = await tx.codeAssignment.findUnique({ where: { id: session.codeAssignmentId }, include: { consents: true } });
++      const assignment = await tx.codeAssignment.findUnique({ where: { id: session.codeAssignmentId }, include: { consents: true, preTreatmentSurvey: true } });
+       if (!assignment || assignment.patientId !== session.patientRecordId || assignment.status !== "ACTIVE" || assignment.sessionCompletedAt) throw new PatientAccessError(401);
+       if (!assignment.consents.some((c) => c.kind === "STUDY" && c.choice) || !assignment.consents.some((c) => c.kind === "VIDEO")) throw new PatientAccessError(409, "Complete consent first.");
++      if (!assignment.preTreatmentSurvey) throw new PatientAccessError(409, "Complete the Before-Treatment Survey first.");
+       const now = new Date();
+       await tx.codeAssignment.update({ where: { id: assignment.id }, data: {
+         sessionStartedAt: assignment.sessionStartedAt ?? now,
+diff --git a/src/app/api/patient/survey/route.ts b/src/app/api/patient/survey/route.ts
+--- a/src/app/api/patient/survey/route.ts
++++ b/src/app/api/patient/survey/route.ts
+@@ -1,14 +1,22 @@
+-import { NextRequest, NextResponse } from "next/server";
++import { processSurveyAlerts } from "@/lib/alert-delivery";
++import { after, NextRequest, NextResponse } from "next/server";
+ import { clearPatientSession } from "@/lib/auth";
+ import { requirePatient, patientError } from "@/lib/patient-access";
+ import { completeSession } from "@/lib/complete-session";
+ import { validatePostSurvey, SurveyValidationError } from "@/lib/survey-validation";
+ import { readJsonLimited } from "@/lib/request-body";
++export const maxDuration = 60;
+ export async function POST(req: NextRequest) {
+   try {
+     const { session } = await requirePatient(req, true);
+     const answers = validatePostSurvey(await readJsonLimited(req, 8192));
+-    await completeSession(session, answers);
++const result = await completeSession(session, answers);
++    // Alert creation and all provider calls run after the participant response. The
++    // durable pending flag makes scheduler/DB/provider failures visible and retryable.
++    if (result.survey.alertDispatchPending) {
++      try { after(async () => { try { await processSurveyAlerts(result.survey.id); } catch { console.error("Alert processing remains pending."); } }); }
++      catch { console.error("Alert processing could not be scheduled; retained for retry."); }
++    }
+     const response = NextResponse.json({ ok: true }, { headers: { "Cache-Control": "private, no-store" } });
+     clearPatientSession(response);
+     return response;
+diff --git a/src/app/before-treatment-survey/layout.tsx b/src/app/before-treatment-survey/layout.tsx
+--- /dev/null
++++ b/src/app/before-treatment-survey/layout.tsx
+@@ -0,0 +1,7 @@
++import { requirePatientPage } from "@/lib/patient-access";
++import type { ReactNode } from "react";
++export const dynamic = "force-dynamic";
++export default async function BeforeLayout({ children }: { children: ReactNode }) {
++  await requirePatientPage("before");
++  return children;
++}
+diff --git a/src/app/before-treatment-survey/page.tsx b/src/app/before-treatment-survey/page.tsx
+--- /dev/null
++++ b/src/app/before-treatment-survey/page.tsx
+@@ -0,0 +1,34 @@
++"use client";
++import { useState } from "react";
++import { useRouter } from "next/navigation";
++import { useRequirePatientSession } from "@/hooks/useRequirePatientSession";
++import { SurveyChoices } from "@/components/SurveyChoices";
++const KSS_OPTIONS = [
++  "Extremely alert", "Very alert", "Alert", "Rather alert", "Neither alert nor sleepy", "Some signs of sleepiness",
++  "Sleepy, but no effort to keep awake", "Sleepy, some effort to keep awake", "Very sleepy, great effort to keep awake, fighting sleep",
++].map((label, index) => ({ value: index + 1, label: `${index + 1} = ${label}` }));
++export default function BeforeTreatmentSurvey() {
++  const router = useRouter();
++  const checking = useRequirePatientSession();
++  const [score, setScore] = useState<string>();
++  const [error, setError] = useState<string | null>(null);
++  const [saving, setSaving] = useState(false);
++  return <div className="study-survey"><h1 className="page-title">Before-Treatment Survey</h1>
++    <p>Please select the number that best describes your level of sleepiness right now (during the past 5–10 minutes).</p>
++    {checking && <p role="status">Checking your session. If you are offline, reconnect or refresh to try again.</p>}
++    <form onSubmit={async (event) => {
++      event.preventDefault(); setSaving(true); setError(null);
++      try {
++        const response = await fetch("/api/patient/pre-treatment-survey", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ kssScore: score }) });
++        if (!response.ok) throw new Error((await response.json()).error || "Unable to save your answer.");
++        router.replace("/instructions");
++      } catch (error) { setError((error as Error).message); }
++      finally { setSaving(false); }
++    }}>
++      <SurveyChoices name="kssScore" label="Karolinska Sleepiness Scale" value={score} onChange={setScore} options={KSS_OPTIONS} stacked required />
++      {score === undefined && <p>Select one option to enable Continue.</p>}
++      {error && <p role="alert" className="form-error">⚠ {error}</p>}
++      <button type="submit" className="btn btn-primary" disabled={score === undefined || checking || saving}>{saving ? "Saving…" : error ? "Retry" : "Continue"}</button>
++    </form>
++  </div>;
++}
+diff --git a/src/app/globals.css b/src/app/globals.css
+--- a/src/app/globals.css
++++ b/src/app/globals.css
+@@ -1497,3 +1497,19 @@
+     scroll-behavior: auto !important;
+   }
+ }
++
++.study-survey { font-size: 18px; color: var(--text); line-height: 1.6; }
++.study-survey .page-title { font-weight: 600; }
++.study-survey .page-subtitle, .study-survey .form-label, .study-survey .form-input, .study-survey .btn { font-size: 18px; }
++.study-survey .form-error { color: var(--error-text); font-size: 18px; }
++.survey-field { border: 1px solid var(--border); border-radius: 16px; padding: 1rem; margin: 1rem 0; min-width: 0; }
++.survey-field legend { font-weight: 600; }
++.survey-unanswered { border: 2px solid var(--brand-navy-light); }
++.survey-hint { color: var(--text-muted); margin-bottom: 0; }
++.survey-radio-stack { display: grid; gap: .75rem; }
++.survey-score-row { display: flex; flex-wrap: wrap; gap: .5rem; }
++.survey-radio-card { display: flex; align-items: center; gap: .75rem; border: 2px solid var(--border); border-radius: 16px; padding: .9rem; cursor: pointer; min-height: 48px; box-sizing: border-box; background: white; }
++.survey-radio-stack .survey-radio-card { width: 100%; }
++.survey-radio-card:has(input:checked) { border-color: var(--action); background: var(--tint-blue); }
++.survey-radio-card input { width: 22px; height: 22px; flex-shrink: 0; accent-color: var(--action); }
++.study-survey button:disabled { cursor: not-allowed; opacity: 1; background: var(--tint-gray); color: var(--text-muted); }
+diff --git a/src/app/survey/page.tsx b/src/app/survey/page.tsx
+--- a/src/app/survey/page.tsx
++++ b/src/app/survey/page.tsx
+@@ -1,200 +1,65 @@
+ "use client";
+-
+ import { useState } from "react";
+-import { useForm, Controller } from "react-hook-form";
+-import { useRequirePatientSession } from "@/hooks/useRequirePatientSession";
+ import { useRouter } from "next/navigation";
+-
+-type SurveyFormValues = {
+-  painScore: string;
+-  itchingScore: string;
+-  headacheScore: string;
+-  fatigueScore: string;
+-  dizzinessScore: string;
+-  otherEffect1Label: string;
+-  otherEffect1Score: string;
+-  otherEffect2Label: string;
+-  otherEffect2Score: string;
+-  otherEffect3Label: string;
+-  otherEffect3Score: string;
+-};
+-
+-const SIDE_EFFECTS: { name: keyof SurveyFormValues; label: string }[] = [
+-  { name: "itchingScore", label: "Itching" },
+-  { name: "headacheScore", label: "Headache" },
+-  { name: "fatigueScore", label: "Fatigue" },
+-  { name: "dizzinessScore", label: "Dizziness" },
++import { useRequirePatientSession } from "@/hooks/useRequirePatientSession";
++import { SurveyChoices } from "@/components/SurveyChoices";
++import { integerAnswer, validatePostSurvey } from "@/lib/survey-validation";
++const SIDE_EFFECTS = [
++  { name: "itchingScore", label: "Itching" }, { name: "headacheScore", label: "Headache" },
++  { name: "fatigueScore", label: "Fatigue" }, { name: "dizzinessScore", label: "Dizziness" },
++  { name: "burningScore", label: "Burning sensation" },
+ ];
+-
++const SCORES = Array.from({ length: 11 }, (_, value) => ({ value, label: String(value) }));
+ export default function SurveyPage() {
+   const router = useRouter();
+-  const { handleSubmit, control, register } = useForm<SurveyFormValues>();
+-  useRequirePatientSession();
+-  const [error, setError] = useState<string | null>(null);
++  const checking = useRequirePatientSession();
++  const [answers, setAnswers] = useState<Record<string, string>>({});
+   const [saving, setSaving] = useState(false);
+-
+-  const onSubmit = async (data: SurveyFormValues) => {
+-    setSaving(true); setError(null);
+-    try {
+-      const response = await fetch("/api/patient/survey", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) });
+-      const result = await response.json();
+-      if (!response.ok) throw new Error(result.error || "Unable to submit. Please try again.");
+-      router.replace("/exit");
+-    } catch (error) { setError((error as Error).message); }
+-    finally { setSaving(false); }
+-
+-  };
+-
+-  return (
+-    <div>
+-      <h1 className="page-title">After-Treatment Survey</h1>
+-      <p className="page-subtitle">
+-        Please answer the questions below to help us document your session.
+-      </p>
+-
+-      <form onSubmit={handleSubmit(onSubmit)}>
+-        <div className="form-field">
+-          <label className="form-label">
+-            Part 1: Numeric Rating Scale
+-          </label>
+-          <p className="page-subtitle">
+-            What is your average knee pain over the past 24 hours (0-100; 0 = no pain, 100 = worst pain imaginable)?
+-          </p>
+-          <input
+-            type="number"
+-            className="form-input"
+-            min={0}
+-            max={100}
+-            step={1}
+-            {...register("painScore", { required: true })}
+-          />
+-        </div>
+-
+-        <div className="form-field">
+-          <label className="form-label">Part 2: Side effect assessment</label>
+-          <p className="page-subtitle">
+-            For each item, select the severity you experienced from 0 (not at all) to 10 (highest degree). If you did not
+-            experience a specific side effect, select 0.
+-          </p>
+-        </div>
+-
+-        {SIDE_EFFECTS.map((effect) => (
+-          <div key={effect.name} className="form-field">
+-            <label className="form-label">{effect.label}</label>
+-            <Controller
+-              name={effect.name}
+-              control={control}
+-              rules={{ required: true }}
+-              render={({ field }) => (
+-                <div className="radio-row">
+-                  {Array.from({ length: 11 }, (_, index) => index).map((val) => (
+-                    <label key={val}>
+-                      <input
+-                        type="radio"
+-                        value={String(val)}
+-                        checked={field.value === String(val)}
+-                        onChange={() => field.onChange(String(val))}
+-                      />
+-                      <span>{val}</span>
+-                    </label>
+-                  ))}
+-                </div>
+-              )}
+-            />
+-          </div>
+-        ))}
+-
+-        <div className="form-field">
+-          <label className="form-label">Other possible side effect (optional)</label>
+-          <input
+-            className="form-input"
+-            placeholder="Describe the side effect"
+-            {...register("otherEffect1Label")}
+-          />
+-          <Controller
+-            name="otherEffect1Score"
+-            control={control}
+-            render={({ field }) => (
+-              <div className="radio-row">
+-                {Array.from({ length: 11 }, (_, index) => index).map((val) => (
+-                  <label key={val}>
+-                    <input
+-                      type="radio"
+-                      value={String(val)}
+-                      checked={field.value === String(val)}
+-                      onChange={() => field.onChange(String(val))}
+-                    />
+-                    <span>{val}</span>
+-                  </label>
+-                ))}
+-              </div>
+-            )}
+-          />
+-        </div>
+-
+-        <div className="form-field">
+-          <label className="form-label">Other possible side effect (optional)</label>
+-          <input
+-            className="form-input"
+-            placeholder="Describe the side effect"
+-            {...register("otherEffect2Label")}
+-          />
+-          <Controller
+-            name="otherEffect2Score"
+-            control={control}
+-            render={({ field }) => (
+-              <div className="radio-row">
+-                {Array.from({ length: 11 }, (_, index) => index).map((val) => (
+-                  <label key={val}>
+-                    <input
+-                      type="radio"
+-                      value={String(val)}
+-                      checked={field.value === String(val)}
+-                      onChange={() => field.onChange(String(val))}
+-                    />
+-                    <span>{val}</span>
+-                  </label>
+-                ))}
+-              </div>
+-            )}
+-          />
+-        </div>
+-
+-        <div className="form-field">
+-          <label className="form-label">Other possible side effect (optional)</label>
+-          <input
+-            className="form-input"
+-            placeholder="Describe the side effect"
+-            {...register("otherEffect3Label")}
+-          />
+-          <Controller
+-            name="otherEffect3Score"
+-            control={control}
+-            render={({ field }) => (
+-              <div className="radio-row">
+-                {Array.from({ length: 11 }, (_, index) => index).map((val) => (
+-                  <label key={val}>
+-                    <input
+-                      type="radio"
+-                      value={String(val)}
+-                      checked={field.value === String(val)}
+-                      onChange={() => field.onChange(String(val))}
+-                    />
+-                    <span>{val}</span>
+-                  </label>
+-                ))}
+-              </div>
+-            )}
+-          />
+-        </div>
+-
+-        {error && <p role="alert" className="form-error">{error}</p>}
+-        <div className="button-row">
+-          <button type="submit" className="btn btn-primary" disabled={saving}>
+-            {saving ? "Saving…" : error ? "Retry submission" : "Submit Survey"}
+-          </button>
+-        </div>
+-      </form>
+-    </div>
+-  );
++  const [error, setError] = useState<string | null>(null);
++  const set = (key: string, value: string) => setAnswers((current) => ({ ...current, [key]: value }));
++  let valid = false;
++  try { validatePostSurvey(answers); valid = true; } catch { /* No missing answer is replaced with zero. */ }
++  const painMissing = integerAnswer(answers.painScore, 0, 100) === null;
++  return <div className="study-survey"><h1 className="page-title">After-Treatment Survey</h1>
++    <p className="page-subtitle">Please answer the questions below to help us document your session.</p>
++    {checking && <p role="status">Checking your session. If you are offline, reconnect or refresh to try again.</p>}
++    <form onSubmit={async (event) => {
++      event.preventDefault(); if (!valid) return;
++      setSaving(true); setError(null);
++      try {
++        const response = await fetch("/api/patient/survey", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(answers) });
++        if (!response.ok) throw new Error((await response.json()).error || "Unable to submit. Please try again.");
++        router.replace("/exit");
++      } catch (error) { setError((error as Error).message); }
++      finally { setSaving(false); }
++    }}>
++      <div className={`survey-field ${painMissing ? "survey-unanswered" : ""}`}>
++        <h2 className="form-label">Part 1: Numeric Rating Scale</h2>
++        <label htmlFor="painScore">What is your average knee pain over the past 24 hours (0-100; 0 = no pain, 100 = worst pain imaginable)?</label>
++        <input id="painScore" name="painScore" type="number" min={0} max={100} step={1} required className="form-input" value={answers.painScore ?? ""} onChange={(e) => set("painScore", e.target.value)} aria-describedby={painMissing ? "pain-hint" : undefined} />
++        {painMissing && <p id="pain-hint" className="survey-hint">Required — enter a whole number from 0 to 100.</p>}
++      </div>
++      <h2 className="form-label">Part 2: Side effect assessment</h2>
++      <p>For each item, select the severity you experienced from 0 (not at all) to 10 (highest degree). If you did not
++            experience a specific side effect, select 0.</p>
++      {SIDE_EFFECTS.map((effect) => <SurveyChoices key={effect.name} name={effect.name} label={effect.label} value={answers[effect.name]} onChange={(value) => set(effect.name, value)} options={SCORES} required />)}
++      {[1, 2, 3].map((index) => {
++        const labelKey = `otherEffect${index}Label`, scoreKey = `otherEffect${index}Score`;
++        const hasLabel = Boolean(answers[labelKey]?.trim());
++        const hasScore = integerAnswer(answers[scoreKey], 0, 10) !== null;
++        return <section key={index} className={`survey-field ${hasLabel !== hasScore ? "survey-unanswered" : ""}`}>
++          <label htmlFor={labelKey}>Other possible side effect (optional)</label>
++          <input id={labelKey} name={labelKey} className="form-input" maxLength={200} value={answers[labelKey] ?? ""} onChange={(e) => set(labelKey, e.target.value)} />
++          <SurveyChoices name={scoreKey} label={`Severity of other effect ${index}`} value={answers[scoreKey]} onChange={(value) => set(scoreKey, value)} options={SCORES} />
++          {(hasLabel || hasScore) && <button type="button" className="btn btn-outline" onClick={() => setAnswers((current) => {
++            const copy = { ...current }; delete copy[labelKey]; delete copy[scoreKey]; return copy;
++          })}>Clear other effect {index}</button>}
++          {hasLabel !== hasScore && <p className="survey-hint">Complete both the description and score, or clear this item.</p>}
++        </section>;
++      })}
++      {!valid && <p>Answer all required items and complete or clear each optional item to enable Submit Survey.</p>}
++      {error && <p role="alert" className="form-error">⚠ {error}</p>}
++      <button type="submit" className="btn btn-primary" disabled={!valid || checking || saving}>{saving ? "Saving…" : error ? "Retry submission" : "Submit Survey"}</button>
++    </form>
++  </div>;
+ }
+diff --git a/src/app/video-recording-start/page.tsx b/src/app/video-recording-start/page.tsx
+--- a/src/app/video-recording-start/page.tsx
++++ b/src/app/video-recording-start/page.tsx
+@@ -13,6 +13,7 @@
+   const videoRef = useRef<HTMLVideoElement | null>(null);
+   useEffect(() => {
+     if (choice !== true || checking) return;
++    if (!navigator.mediaDevices?.getUserMedia) { setCameraError("Camera unavailable. You can continue without a recording."); return; }
+     let cancelled = false;
+     let stream: MediaStream | null = null;
+     navigator.mediaDevices.getUserMedia({ video: true, audio: false }).then((result) => {
+@@ -27,7 +28,7 @@
+     try {
+       const response = await fetch("/api/patient/consent", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ kind: "VIDEO", choice }) });
+       if (!response.ok) throw new Error((await response.json()).error || "Unable to save consent.");
+-      router.replace("/instructions");
++      router.replace("/before-treatment-survey");
+     } catch (error) { setError((error as Error).message); }
+     finally { setSaving(false); }
+   };
+@@ -41,6 +42,6 @@
+     {cameraError && <p role="status">⚠ {cameraError}</p>}
+     {choice === null && <p>Select Yes or No to continue.</p>}
+     {error && <p role="alert">⚠ {error}</p>}
+-    <button className="btn btn-primary" disabled={choice === null || saving || checking} onClick={save}>{saving ? "Saving…" : error ? "Retry" : "Continue to Instructions"}</button>
++    <button className="btn btn-primary" disabled={choice === null || saving || checking} onClick={save}>{saving ? "Saving…" : error ? "Retry" : "Continue"}</button>
+   </div>;
+ }
+diff --git a/src/components/AlertInbox.tsx b/src/components/AlertInbox.tsx
+--- /dev/null
++++ b/src/components/AlertInbox.tsx
+@@ -0,0 +1,76 @@
++"use client";
++import Link from "next/link";
++import { useCallback, useEffect, useState } from "react";
++import { useAdminSession } from "./AdminSessionContext";
++import { formatStudyTime } from "@/lib/study-time";
++type AlertRow = {
++  id: string; patientIdentifier: string; item: string; score: number; occurredAt: string; status: "NEW" | "ACKNOWLEDGED" | "RESOLVED";
++  deliveryStatus: string; deliveryError: string | null; acknowledgedBy: string | null; acknowledgedAt: string | null;
++  acknowledgementNotes: string | null; resolvedBy: string | null; resolvedAt: string | null; resolutionNotes: string | null;
++};
++export function AlertInbox() {
++  const { role, timezone } = useAdminSession();
++  const [alerts, setAlerts] = useState<AlertRow[]>([]);
++  const [pending, setPending] = useState(0);
++  const [filter, setFilter] = useState("OPEN");
++  const [error, setError] = useState<string | null>(null);
++  const [notice, setNotice] = useState("");
++  const [busy, setBusy] = useState(false);
++  const [notes, setNotes] = useState<Record<string, string>>({});
++  const [cursor, setCursor] = useState<string | null>(null);
++  const load = useCallback(async (next?: string) => {
++    setBusy(true); setError(null);
++    try {
++      const params = new URLSearchParams({ status: filter, ...(next ? { cursor: next } : {}) });
++      const response = await fetch(`/api/admin/alerts?${params}`, { cache: "no-store" });
++      const result = await response.json();
++      if (!response.ok) throw new Error(result.error || "Unable to load alerts.");
++      setAlerts((current) => next ? [...current, ...result.alerts] : result.alerts);
++      setPending(result.pending); setCursor(result.nextCursor);
++    } catch (error) { setError((error as Error).message); }
++    finally { setBusy(false); }
++  }, [filter]);
++  useEffect(() => { void load(); }, [load]);
++  const transition = async (alert: AlertRow) => {
++    setBusy(true); setError(null);
++    try {
++      const response = await fetch(`/api/admin/alerts/${alert.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ status: alert.status === "NEW" ? "ACKNOWLEDGED" : "RESOLVED", notes: notes[alert.id] ?? "" }) });
++      if (!response.ok) throw new Error((await response.json()).error || "Unable to update alert.");
++      await load();
++    } catch (error) { setError((error as Error).message); }
++    finally { setBusy(false); }
++  };
++  return <section className="admin-panel"><h2 className="section-title">Adverse-effect alert inbox</h2>
++    <div className="button-row">
++      <label>Status <select value={filter} onChange={(e) => setFilter(e.target.value)}><option value="OPEN">Open</option><option value="NEW">New</option><option value="ACKNOWLEDGED">Acknowledged</option><option value="RESOLVED">Resolved</option></select></label>
++      <button className="btn btn-outline" disabled={busy} onClick={() => load()}>Refresh</button>
++      {role === "ADMIN" && <><Link href="/admin/alert-settings">Alert settings</Link>
++        <button className="btn btn-outline" disabled={busy} onClick={async () => {
++          setBusy(true); setError(null);
++          try {
++            const response = await fetch("/api/admin/alerts/process", { method: "POST" });
++            const result = await response.json();
++            if (!response.ok) throw new Error(result.error || "Unable to queue delivery.");
++            setNotice(`${result.queued} pending or failed tasks queued. Refresh to check delivery status.`);
++          } catch (error) { setError((error as Error).message); }
++          finally { setBusy(false); }
++        }}>Retry pending/failed delivery</button></>}
++    </div>
++    {pending > 0 && <p role="status">⚠ {pending} submitted surveys still have alerts waiting to be created.</p>}
++    {error && <p className="form-error" role="alert">⚠ {error}</p>}
++    {notice && <p role="status">{notice}</p>}
++    {!busy && !alerts.length && !error && <p>✓ No alerts in this view.</p>}
++    <div className="table-wrapper"><table className="simple-table"><thead><tr><th>Time</th><th>Patient ID</th><th>Item</th><th>Score</th><th>Status</th><th>Email</th><th>Workflow</th></tr></thead>
++      <tbody>{alerts.map((alert) => <tr key={alert.id}>
++        <td>{formatStudyTime(alert.occurredAt, timezone)}</td><td>{alert.patientIdentifier}</td><td>{alert.item}</td><td>{alert.score}</td>
++        <td>{alert.status === "RESOLVED" ? "✓" : "⚠"} {alert.status}</td><td>{alert.deliveryStatus === "SENT" ? "✓" : "⚠"} {alert.deliveryStatus}{alert.deliveryError && <p>{alert.deliveryError}</p>}</td>
++        <td>
++          {alert.acknowledgedAt && <p>Acknowledged by {alert.acknowledgedBy} · {formatStudyTime(alert.acknowledgedAt, timezone)}<br />{alert.acknowledgementNotes}</p>}
++          {alert.resolvedAt && <p>Resolved by {alert.resolvedBy} · {formatStudyTime(alert.resolvedAt, timezone)}<br />{alert.resolutionNotes}</p>}
++          {alert.status !== "RESOLVED" && <><label>Notes<textarea maxLength={2000} value={notes[alert.id] ?? ""} onChange={(e) => setNotes((current) => ({ ...current, [alert.id]: e.target.value }))} /></label>
++            <button className="btn btn-primary" disabled={busy} onClick={() => transition(alert)}>{alert.status === "NEW" ? "Acknowledge" : "Resolve"}</button></>}
++        </td>
++      </tr>)}</tbody></table></div>
++    {cursor && <button disabled={busy} className="btn btn-outline" onClick={() => load(cursor)}>Load more</button>}
++  </section>;
++}
+diff --git a/src/components/SurveyChoices.tsx b/src/components/SurveyChoices.tsx
+--- /dev/null
++++ b/src/components/SurveyChoices.tsx
+@@ -0,0 +1,17 @@
++"use client";
++export function SurveyChoices({ name, label, value, onChange, options, stacked = false, required = false }: {
++  name: string; label: string; value?: string; onChange: (value: string) => void;
++  options: { value: number; label: string }[]; stacked?: boolean; required?: boolean;
++}) {
++  const unanswered = required && value === undefined;
++  return <fieldset className={`survey-field ${unanswered ? "survey-unanswered" : ""}`} aria-describedby={unanswered ? `${name}-hint` : undefined}>
++    <legend>{label}</legend>
++    <div className={stacked ? "survey-radio-stack" : "survey-score-row"}>
++      {options.map((option) => <label className="survey-radio-card" key={option.value}>
++        <input type="radio" name={name} value={option.value} checked={value === String(option.value)} required={required} onChange={() => onChange(String(option.value))} />
++        <span>{option.label}</span>
++      </label>)}
++    </div>
++    {unanswered && <p id={`${name}-hint`} className="survey-hint">Required — choose one answer.</p>}
++  </fieldset>;
++}
+diff --git a/src/lib/alert-delivery.ts b/src/lib/alert-delivery.ts
+--- /dev/null
++++ b/src/lib/alert-delivery.ts
+@@ -0,0 +1,51 @@
++import { randomUUID } from "crypto";
++import { prisma } from "./db";
++import { lockPatient } from "./patientCode";
++import { alertEmailText, type AlertPayload } from "./alert-rules";
++export async function processSurveyAlerts(surveyId: string) {
++  const survey = await prisma.surveyResponse.findUnique({ where: { id: surveyId } });
++  if (!survey?.alertDispatchPending || !survey.alertPayload || !survey.codeAssignmentId) return;
++  const payload = survey.alertPayload as unknown as AlertPayload;
++  await prisma.$transaction(async (tx) => {
++    await lockPatient(tx, survey.patientId);
++    await tx.adverseEventAlert.createMany({ data: payload.items.map(({ item, score }) => ({
++      patientId: survey.patientId, codeAssignmentId: survey.codeAssignmentId!, surveyResponseId: survey.id,
++      patientIdentifier: payload.patientIdentifier, item, score, threshold: payload.threshold, recipients: payload.recipients,
++      timezone: payload.timezone, occurredAt: survey.createdAt,
++    })), skipDuplicates: true });
++    await tx.surveyResponse.update({ where: { id: survey.id }, data: { alertDispatchPending: false } });
++  });
++  const alerts = await prisma.adverseEventAlert.findMany({ where: { surveyResponseId: survey.id }, select: { id: true } });
++  await Promise.allSettled(alerts.map((alert) => deliverAlert(alert.id)));
++}
++export async function deliverAlert(id: string) {
++  const attemptId = randomUUID();
++  const now = new Date();
++  const claimed = await prisma.adverseEventAlert.updateMany({ where: { id, OR: [
++    { deliveryStatus: { in: ["PENDING", "FAILED"] } }, { deliveryStatus: "SENDING", deliveryClaimedAt: { lt: new Date(now.getTime() - 10 * 60 * 1000) } },
++  ] }, data: { deliveryStatus: "SENDING", deliveryClaimedAt: now, deliveryAttemptId: attemptId, deliveryAttempts: { increment: 1 }, deliveryError: null } });
++  if (claimed.count !== 1) return;
++  const alert = await prisma.adverseEventAlert.findUnique({ where: { id } });
++  if (!alert) return;
++  let providerMessageId: string;
++  try {
++    if (!process.env.RESEND_API_KEY || !process.env.RESEND_FROM_EMAIL) throw new Error("Email configuration unavailable");
++    // The installed SDK predates HTTP idempotency options. Use Resend's documented
++    // API header, not an email-message header. Never log request headers/body.
++    const response = await fetch("https://api.resend.com/emails", {
++      method: "POST", headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, "Content-Type": "application/json", "Idempotency-Key": `adverse-alert/${alert.id}` },
++      body: JSON.stringify({ from: process.env.RESEND_FROM_EMAIL, to: alert.recipients,
++        subject: "Study adverse-effect alert", text: alertEmailText(alert) }), signal: AbortSignal.timeout(10_000),
++    });
++    const body = await response.json() as { id?: string };
++    if (!response.ok || !body.id) throw new Error("Email not accepted");
++    providerMessageId = body.id;
++  } catch {
++    await prisma.adverseEventAlert.updateMany({ where: { id, deliveryAttemptId: attemptId }, data: { deliveryStatus: "FAILED", deliveryError: "Email was not accepted or confirmation was unavailable. Retry from the admin inbox." } });
++    return;
++  }
++  await prisma.$transaction(async (tx) => {
++    const updated = await tx.adverseEventAlert.updateMany({ where: { id, deliveryAttemptId: attemptId, deliveryStatus: "SENDING" }, data: { deliveryStatus: "SENT", sentAt: new Date(), providerMessageId, deliveryError: null } });
++    if (updated.count === 1) await tx.patientActivity.create({ data: { patientId: alert.patientId, type: "ALERT_SENT", note: `Alert ${id} accepted by email provider` } });
++  });
++}
+diff --git a/src/lib/alert-rules.ts b/src/lib/alert-rules.ts
+--- /dev/null
++++ b/src/lib/alert-rules.ts
+@@ -0,0 +1,28 @@
++import type { validatePostSurvey } from "./survey-validation";
++export const DEFAULT_ALERT_SETTINGS = { threshold: 7, recipients: ["clee33@arizona.edu", "mokshatalapaneni@arizona.edu"] };
++export type AlertPayload = {
++  threshold: number; recipients: string[]; timezone: string; patientIdentifier: string;
++  items: { item: string; score: number }[];
++};
++export function alertCandidates(answers: ReturnType<typeof validatePostSurvey>, threshold: number) {
++  // Deliberate whitelist: pain and KSS are never alert inputs. Optional free text is never emailed.
++  const values = [
++    ["Itching", answers.itchingScore], ["Headache", answers.headacheScore], ["Fatigue", answers.fatigueScore],
++    ["Dizziness", answers.dizzinessScore], ["Burning sensation", answers.burningScore],
++    ["Other effect 1", answers.otherEffect1Label ? answers.otherEffect1Score : null],
++    ["Other effect 2", answers.otherEffect2Label ? answers.otherEffect2Score : null],
++    ["Other effect 3", answers.otherEffect3Label ? answers.otherEffect3Score : null],
++  ] as const;
++  return values.filter((entry): entry is readonly [typeof entry[0], number] => typeof entry[1] === "number" && entry[1] >= threshold)
++    .map(([item, score]) => ({ item, score }));
++}
++export function validateAlertSettings(value: unknown) {
++  const input = value as { threshold?: unknown; recipients?: unknown } | null;
++  if (!input || typeof input.threshold !== "number" || !Number.isInteger(input.threshold) || input.threshold < 1 || input.threshold > 10 ||
++      !Array.isArray(input.recipients) || input.recipients.length < 1 || input.recipients.length > 10 ||
++      input.recipients.some((email) => typeof email !== "string" || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) throw new Error("Use a whole-number threshold from 1 to 10 and 1–10 valid recipient emails.");
++  return { threshold: input.threshold, recipients: [...new Set((input.recipients as string[]).map((email) => email.trim().toLowerCase()))] };
++}
++export function alertEmailText(alert: { patientIdentifier: string; item: string; score: number; occurredAt: Date; timezone: string }) {
++  return `Patient ID: ${alert.patientIdentifier}\nItem: ${alert.item}\nScore: ${alert.score}\nTime: ${new Intl.DateTimeFormat("en-US", { timeZone: alert.timezone, dateStyle: "medium", timeStyle: "long" }).format(alert.occurredAt)}`;
++}
+diff --git a/src/lib/complete-session.ts b/src/lib/complete-session.ts
+--- a/src/lib/complete-session.ts
++++ b/src/lib/complete-session.ts
+@@ -1,3 +1,4 @@
++import { alertCandidates, DEFAULT_ALERT_SETTINGS } from "./alert-rules";
+ import { prisma } from "./db";
+ import { lockPatient } from "./patientCode";
+ import { PatientAccessError } from "./patient-access";
+@@ -6,14 +7,19 @@
+ export async function completeSession(session: PatientSessionPayload, answers: ReturnType<typeof validatePostSurvey>) {
+   return prisma.$transaction(async (tx) => {
+     await lockPatient(tx, session.patientRecordId);
+-    const assignment = await tx.codeAssignment.findFirst({ where: { id: session.codeAssignmentId, patientId: session.patientRecordId, patient: { status: "ACTIVE" } }, include: { consents: true } });
++    const assignment = await tx.codeAssignment.findFirst({ where: { id: session.codeAssignmentId, patientId: session.patientRecordId, patient: { status: "ACTIVE" } }, include: { consents: true, preTreatmentSurvey: true } });
+     if (!assignment) throw new PatientAccessError(401);
+     // Read before changing status. Retries return the original result and never re-log completion.
+     const existing = await tx.surveyResponse.findFirst({ where: { codeAssignmentId: assignment.id }, orderBy: { createdAt: "asc" } });
+     if (existing) return { survey: existing, created: false };
+     if (assignment.status !== "ACTIVE" || assignment.sessionCompletedAt) throw new PatientAccessError(409, "This session is already finished.");
+     if (!assignment.sessionStartedAt || !assignment.stimulationStartedAt || !assignment.consents.some((c) => c.kind === "STUDY" && c.choice)) throw new PatientAccessError(409, "Complete the session instructions first.");
+-    const survey = await tx.surveyResponse.create({ data: { ...answers, patientId: session.patientRecordId, codeAssignmentId: assignment.id } });
++    if (!assignment.preTreatmentSurvey) throw new PatientAccessError(409, "Complete the Before-Treatment Survey first.");
++    const settings = await tx.alertSettings.findUnique({ where: { id: "default-alert-settings" } }) ?? DEFAULT_ALERT_SETTINGS;
++    const timezone = (await tx.studySettings.findFirst({ orderBy: { createdAt: "desc" }, select: { timezone: true } }))?.timezone ?? "America/Phoenix";
++    const items = alertCandidates(answers, settings.threshold);
++    const alertPayload = { threshold: settings.threshold, recipients: settings.recipients, timezone, patientIdentifier: session.patientId, items };
++    const survey = await tx.surveyResponse.create({ data: { ...answers, alertPayload, alertDispatchPending: items.length > 0, patientId: session.patientRecordId, codeAssignmentId: assignment.id } });
+     const completedAt = new Date();
+     await tx.codeAssignment.update({ where: { id: assignment.id }, data: { status: "REDEEMED", redeemedAt: completedAt, sessionCompletedAt: completedAt } });
+     await tx.stimulationCode.update({ where: { id: assignment.codeId }, data: { status: "USED" } });
+diff --git a/src/lib/patient-access.ts b/src/lib/patient-access.ts
+--- a/src/lib/patient-access.ts
++++ b/src/lib/patient-access.ts
+@@ -10,7 +10,7 @@
+   if (!session) throw new PatientAccessError(401);
+   const assignment = await prisma.codeAssignment.findFirst({
+     where: { id: session.codeAssignmentId, patientId: session.patientRecordId, patient: { status: "ACTIVE" } },
+-    include: { code: true, consents: true },
++    include: { code: true, consents: true, preTreatmentSurvey: true },
+   });
+   if (!assignment || (!allowCompleted && (assignment.status !== "ACTIVE" || assignment.sessionCompletedAt)) ||
+       (allowCompleted && !["ACTIVE", "REDEEMED"].includes(assignment.status))) throw new PatientAccessError(401);
+@@ -25,13 +25,15 @@
+   if (error instanceof PatientAccessError && error.status === 401) clearPatientSession(response);
+   return response;
+ }
+-export async function requirePatientPage(stage: "consent" | "camera" | "instructions" | "survey" | "resources") {
++export async function requirePatientPage(stage: "consent" | "camera" | "before" | "instructions" | "survey" | "resources") {
+   let context;
+   try { context = await patientContext(await getPatientSession()); }
+   catch (error) { if (error instanceof PatientAccessError) redirect("/login"); throw error; }
+   const { assignment } = context;
+   if (stage !== "consent" && stage !== "resources" && !assignment.consents.some((c) => c.kind === "STUDY" && c.choice)) redirect("/consent");
+-  if (["instructions", "survey"].includes(stage) && !assignment.consents.some((c) => c.kind === "VIDEO")) redirect("/video-recording-start");
++  if (["before", "instructions", "survey"].includes(stage) && !assignment.consents.some((c) => c.kind === "VIDEO")) redirect("/video-recording-start");
++  if (["instructions", "survey"].includes(stage) && !assignment.preTreatmentSurvey) redirect("/before-treatment-survey");
++  if (stage === "before" && assignment.preTreatmentSurvey) redirect("/instructions");
+   if (stage === "survey" && !assignment.stimulationStartedAt) redirect("/instructions");
+   if (stage === "instructions") await prisma.codeAssignment.updateMany({ where: { id: assignment.id, status: "ACTIVE", sessionStartedAt: null }, data: { sessionStartedAt: new Date() } });
+   return context;
+diff --git a/src/lib/survey-validation.ts b/src/lib/survey-validation.ts
+--- a/src/lib/survey-validation.ts
++++ b/src/lib/survey-validation.ts
+@@ -24,7 +24,14 @@
+   };
+   const a = optional(1), b = optional(2), c = optional(3);
+   return { painScore: required("painScore", 100), itchingScore: required("itchingScore"), headacheScore: required("headacheScore"),
+-    fatigueScore: required("fatigueScore"), dizzinessScore: required("dizzinessScore"),
++    fatigueScore: required("fatigueScore"), dizzinessScore: required("dizzinessScore"), burningScore: required("burningScore"),
+     otherEffect1Label: a.label, otherEffect1Score: a.score, otherEffect2Label: b.label, otherEffect2Score: b.score,
+     otherEffect3Label: c.label, otherEffect3Score: c.score };
+ }
++
++export function validateKss(input: unknown) {
++  if (!input || typeof input !== "object") throw new SurveyValidationError("Select one sleepiness option.");
++  const score = integerAnswer((input as { kssScore?: unknown }).kssScore, 1, 9);
++  if (score === null) throw new SurveyValidationError("Select one sleepiness option from 1 to 9.");
++  return score;
++}
+diff --git a/tests/phase2-correctness.test.cjs b/tests/phase2-correctness.test.cjs
+--- a/tests/phase2-correctness.test.cjs
++++ b/tests/phase2-correctness.test.cjs
+@@ -4,7 +4,7 @@
+ const { NextRequest } = require('next/server');
+ const { load } = require('./load-ts.cjs');
+ const session = { patientRecordId: 'fake-patient', patientId: 'FAKE-002', codeAssignmentId: 'fake-session' };
+-const answers = { painScore: '0', itchingScore: '0', headacheScore: '1', fatigueScore: '2', dizzinessScore: '3' };
++const answers = { painScore: '0', itchingScore: '0', headacheScore: '1', fatigueScore: '2', dizzinessScore: '3', burningScore: '0' };
+ const validation = load('src/lib/survey-validation.ts');
+ test('required answers never default and whole-number validation is strict', () => {
+   for (const key of Object.keys(answers)) for (const value of [undefined, null, '', ' ', false, '2x', 1.5]) {
+@@ -20,9 +20,10 @@
+ });
+ function completionFixture(fail = false) {
+   let survey = null; let completes = 0; const events = [];
+-  const assignment = { id: 'fake-session', patientId: 'fake-patient', status: 'ACTIVE', codeId: 'fake-code', sessionCompletedAt: null,
++  const assignment = { id: 'fake-session', patientId: 'fake-patient', status: 'ACTIVE', preTreatmentSurvey: { kssScore: 4 }, codeId: 'fake-code', sessionCompletedAt: null,
+     sessionStartedAt: new Date(), stimulationStartedAt: new Date(), consents: [{ kind: 'STUDY', choice: true }] };
+   const tx = {
++    alertSettings: { findUnique: async () => null }, studySettings: { findFirst: async () => null },
+     $executeRaw: async () => events.push('lock'),
+     codeAssignment: { findFirst: async () => assignment, update: async ({ data }) => { events.push('redeem'); Object.assign(assignment, data); } },
+     surveyResponse: { findFirst: async () => { events.push('existing'); return survey; }, create: async ({ data }) => { if (fail) throw Error('fake database outage'); survey = { id: 'fake-survey', ...data }; return survey; } },
+@@ -69,7 +70,7 @@
+ test('survey response clears the HttpOnly patient cookie only after success', async () => {
+   const route = load('src/app/api/patient/survey/route.ts', {
+     'src/lib/patient-access.ts': { requirePatient: async () => ({ session }), patientError: () => Response.json({}, { status: 500 }) },
+-    'src/lib/complete-session.ts': { completeSession: async () => ({ created: true }) },
++    'src/lib/complete-session.ts': { completeSession: async () => ({ created: true, survey: { id: 'fake-survey', alertDispatchPending: false } }) },
+   });
+   const response = await route.POST(new NextRequest('https://example.test/api/patient/survey', { method: 'POST', body: JSON.stringify(answers) }));
+   assert.equal(response.status, 200); assert.match(response.headers.get('set-cookie'), /patient_session=;/); assert.match(response.headers.get('set-cookie'), /Max-Age=0/);
+diff --git a/tests/phase3-study.test.cjs b/tests/phase3-study.test.cjs
+--- /dev/null
++++ b/tests/phase3-study.test.cjs
+@@ -0,0 +1,152 @@
++/* eslint-disable @typescript-eslint/no-require-imports */
++const { test } = require('node:test');
++const assert = require('node:assert/strict');
++const fs = require('node:fs');
++const { NextRequest } = require('next/server');
++const { load } = require('./load-ts.cjs');
++const validation = load('src/lib/survey-validation.ts');
++const rules = load('src/lib/alert-rules.ts');
++const raw = { painScore: '100', itchingScore: '0', headacheScore: '0', fatigueScore: '0', dizzinessScore: '0', burningScore: '0' };
++const answers = validation.validatePostSurvey(raw);
++const session = { patientRecordId: 'fake-patient', patientId: 'FAKE-003', codeAssignmentId: 'fake-session' };
++test('KSS accepts exactly whole numbers 1–9, including the boundary values', () => {
++  for (let i = 1; i <= 9; i++) assert.equal(validation.validateKss({ kssScore: i }), i);
++  for (const kssScore of [undefined, null, '', ' ', 0, 10, -1, 1.5, true, '2oops', [], {}]) assert.throws(() => validation.validateKss({ kssScore }));
++});
++test('six after-treatment answers are mandatory; missing burning is not zero', () => {
++  for (const key of Object.keys(raw)) { const missing = { ...raw }; delete missing[key]; assert.throws(() => validation.validatePostSurvey(missing)); }
++  assert.equal(validation.validatePostSurvey(raw).burningScore, 0);
++});
++test('each side effect including completed optional effects triggers at 7, never 6', () => {
++  for (const key of ['itchingScore', 'headacheScore', 'fatigueScore', 'dizzinessScore', 'burningScore']) {
++    assert.equal(rules.alertCandidates({ ...answers, [key]: 6 }, 7).length, 0);
++    assert.equal(rules.alertCandidates({ ...answers, [key]: 7 }, 7).length, 1);
++    assert.equal(rules.alertCandidates({ ...answers, [key]: 10 }, 7).length, 1);
++  }
++  for (let i = 1; i <= 3; i++) assert.equal(rules.alertCandidates({ ...answers, [`otherEffect${i}Label`]: 'Fake description', [`otherEffect${i}Score`]: 7 }, 7).length, 1);
++  assert.deepEqual(rules.alertCandidates({ ...answers, kssScore: 9, painScore: 100 }, 7), []);
++});
++test('alert email includes only patient ID, canonical item, score and study-local time', () => {
++  const text = rules.alertEmailText({ patientIdentifier: 'FAKE-003', item: 'Other effect 1', score: 7, occurredAt: new Date('2026-12-02T06:00:00Z'), timezone: 'America/Phoenix', name: 'Fake Name', dob: '1900-01-01' });
++  assert.equal(text.split('\n').length, 4); assert.match(text, /Dec 1, 2026/); assert.doesNotMatch(text, /Fake Name|1900/);
++});
++test('alert defaults and settings are validated without accepting forged recipients/thresholds', () => {
++  assert.equal(rules.DEFAULT_ALERT_SETTINGS.threshold, 7);
++  assert.deepEqual(rules.DEFAULT_ALERT_SETTINGS.recipients, ['clee33@arizona.edu', 'mokshatalapaneni@arizona.edu']);
++  assert.throws(() => rules.validateAlertSettings({ threshold: 7, recipients: [] }));
++  assert.throws(() => rules.validateAlertSettings({ threshold: 11, recipients: ['fake@example.test'] }));
++  assert.throws(() => rules.validateAlertSettings({ threshold: 7, recipients: ['bad\n@example.test'] }));
++});
++test('before survey is one per session; retry succeeds without another insert or any messaging', async () => {
++  let saved = null; let inserts = 0;
++  const assignment = { id: 'fake-session', status: 'ACTIVE', consents: [{ kind: 'STUDY', choice: true }, { kind: 'VIDEO', choice: false }] };
++  const route = load('src/app/api/patient/pre-treatment-survey/route.ts', {
++    'src/lib/patient-access.ts': { requirePatient: async () => ({ session }), patientError: (e) => Response.json({ error: e.message }, { status: e.status || 500 }), PatientAccessError: class extends Error { constructor(status, msg) { super(msg); this.status = status; } } },
++    'src/lib/patientCode.ts': { lockPatient: async () => {} },
++    'src/lib/db.ts': { prisma: { $transaction: async (fn) => fn({ codeAssignment: { findFirst: async () => ({ ...assignment, preTreatmentSurvey: saved }) },
++      preTreatmentSurvey: { create: async ({ data }) => { saved = data; inserts++; } },
++    }) } },
++  });
++  const req = (score) => new NextRequest('https://example.test/api/patient/pre-treatment-survey', { method: 'POST', body: JSON.stringify({ kssScore: score }) });
++  assert.equal((await route.POST(req(9))).status, 200); assert.equal((await route.POST(req(9))).status, 200);
++  assert.equal((await route.POST(req(8))).status, 409); assert.equal(inserts, 1); assert.equal(saved.patientId, 'fake-patient');
++});
++function adminModules(role, db = {}) {
++  const payload = { adminRecordId: 'fake-admin', email: 'fake@example.test', role, iat: Math.floor(Date.now() / 1000) - 1, exp: Math.floor(Date.now() / 1000) + 300 };
++  return {
++    'src/lib/auth.ts': { getAdminSessionFromCookies: () => payload, getAdminSession: async () => payload },
++    'src/lib/db.ts': { prisma: { adminUser: { findUnique: async () => ({ id: 'fake-admin', email: payload.email, role }) }, auditLog: { create: async () => {} }, ...db } },
++    'src/lib/patientCode.ts': { getStudyTimezone: async () => 'America/Phoenix' },
++  };
++}
++test('SUB_ADMIN cannot change alert settings or retry email delivery', async () => {
++  for (const [file, method] of [['alert-settings', 'PUT'], ['alerts/process', 'POST']]) {
++    const route = load(`src/app/api/admin/${file}/route.ts`, adminModules('SUB_ADMIN'));
++    const response = await route[method](new NextRequest(`https://example.test/api/admin/${file}`, { method }), {});
++    assert.equal(response.status, 403);
++  }
++});
++test('SUB_ADMIN may acknowledge and resolve; forged actor and timestamps are ignored', async () => {
++  let status = 'NEW'; const updates = [];
++  const route = load('src/app/api/admin/alerts/[id]/route.ts', adminModules('SUB_ADMIN', {
++    adverseEventAlert: { updateMany: async ({ where, data }) => { if (where.status !== status) return { count: 0 }; updates.push(data); status = data.status; return { count: 1 }; } },
++  }));
++  const change = (next) => route.PATCH(new NextRequest('https://example.test/api/admin/alerts/fake', { method: 'PATCH', body: JSON.stringify({ status: next, notes: 'Fake note', acknowledgedBy: 'forged', resolvedBy: 'forged' }) }), { params: Promise.resolve({ id: 'fake' }) });
++  assert.equal((await change('RESOLVED')).status, 409);
++  assert.equal((await change('ACKNOWLEDGED')).status, 200); assert.equal(updates[0].acknowledgedBy, 'fake-admin');
++  assert.equal((await change('RESOLVED')).status, 200); assert.equal(updates[1].resolvedBy, 'fake-admin');
++  assert.equal((await change('RESOLVED')).status, 409);
++});
++test('email failure leaves a FAILED alert; no patient submission dependency', async () => {
++  let data;
++  const oldKey = process.env.RESEND_API_KEY; delete process.env.RESEND_API_KEY;
++  try {
++    const { deliverAlert } = load('src/lib/alert-delivery.ts', { 'src/lib/patientCode.ts': {}, 'src/lib/db.ts': { prisma: {
++      adverseEventAlert: { updateMany: async (args) => { data = args.data; return { count: 1 }; }, findUnique: async () => ({ id: 'fake-alert' }) },
++    } } });
++    await deliverAlert('fake-alert'); assert.equal(data.deliveryStatus, 'FAILED'); assert.match(data.deliveryError, /Retry/);
++  } finally { if (oldKey !== undefined) process.env.RESEND_API_KEY = oldKey; }
++});
++test('survey succeeds and clears cookie even if alert scheduling fails', async () => {
++  const { NextResponse } = require('next/server');
++  const route = load('src/app/api/patient/survey/route.ts', {
++    'next/server': { NextResponse, after: () => { throw Error('fake unavailable scheduler'); } },
++    'src/lib/patient-access.ts': { requirePatient: async () => ({ session }), patientError: () => Response.json({}, { status: 500 }) },
++    'src/lib/complete-session.ts': { completeSession: async () => ({ created: true, survey: { id: 'fake-survey', alertDispatchPending: true } }) },
++    'src/lib/alert-delivery.ts': { processSurveyAlerts: async () => { throw Error('must run after response'); } },
++  });
++  const response = await route.POST(new NextRequest('https://example.test/api/patient/survey', { method: 'POST', body: JSON.stringify(raw) }));
++  assert.equal(response.status, 200); assert.match(response.headers.get('set-cookie'), /Max-Age=0/);
++});
++test('survey pages contain no predefined answers or pain placeholder and preserve exact KSS labels', () => {
++  const post = fs.readFileSync('src/app/survey/page.tsx', 'utf8');
++  const pre = fs.readFileSync('src/app/before-treatment-survey/page.tsx', 'utf8');
++  assert.doesNotMatch(post, /defaultValues|defaultChecked|placeholder=/);
++  assert.doesNotMatch(pre, /defaultChecked|useState<string>\(['"0-9]/);
++  assert.match(pre, /Please select the number that best describes your level of sleepiness right now \(during the past 5–10 minutes\)\./);
++  assert.match(pre, /Very sleepy, great effort to keep awake, fighting sleep/);
++  assert.match(post, /What is your average knee pain over the past 24 hours \(0-100; 0 = no pain, 100 = worst pain imaginable\)\?/);
++});
++
++test('an alert record failure leaves the durable survey task pending', async () => {
++  let pending = true;
++  const { processSurveyAlerts } = load('src/lib/alert-delivery.ts', {
++    'src/lib/patientCode.ts': { lockPatient: async () => {} },
++    'src/lib/db.ts': { prisma: {
++      surveyResponse: { findUnique: async () => ({ id: 'fake-survey', patientId: 'fake-patient', codeAssignmentId: 'fake-session', alertDispatchPending: pending, createdAt: new Date(),
++        alertPayload: { items: [{ item: 'Itching', score: 7 }], recipients: ['fake@example.test'], threshold: 7, timezone: 'America/Phoenix', patientIdentifier: 'FAKE-003' } }) },
++      $transaction: async (fn) => fn({ adverseEventAlert: { createMany: async () => { throw Error('fake alert storage failure'); } }, surveyResponse: { update: async () => { pending = false; } } }),
++    } },
++  });
++  await assert.rejects(processSurveyAlerts('fake-survey')); assert.equal(pending, true);
++});
++test('delivery uses a stable HTTP idempotency key and records one ALERT_SENT activity', async () => {
++  const savedFetch = global.fetch, key = process.env.RESEND_API_KEY, sender = process.env.RESEND_FROM_EMAIL;
++  process.env.RESEND_API_KEY = 'fake-test-key'; process.env.RESEND_FROM_EMAIL = 'fake-sender@example.test';
++  let status = 'PENDING', activity = 0, requests = 0;
++  global.fetch = async (url, options) => {
++    requests++; assert.equal(url, 'https://api.resend.com/emails');
++    assert.equal(options.headers['Idempotency-Key'], 'adverse-alert/fake-alert');
++    const body = JSON.parse(options.body); assert.deepEqual(body.to, ['fake-recipient@example.test']);
++    assert.equal(body.text.split('\n').length, 4);
++    return Response.json({ id: 'fake-provider-message' });
++  };
++  try {
++    const alertModel = {
++      updateMany: async ({ data }) => {
++        if (data.deliveryStatus === 'SENDING' && status !== 'PENDING') return { count: 0 };
++        status = data.deliveryStatus; return { count: 1 };
++      },
++      findUnique: async () => ({ id: 'fake-alert', patientId: 'fake-patient', patientIdentifier: 'FAKE-003', item: 'Itching', score: 7, occurredAt: new Date('2026-12-02T06:00:00Z'), timezone: 'America/Phoenix', recipients: ['fake-recipient@example.test'] }),
++    };
++    const { deliverAlert } = load('src/lib/alert-delivery.ts', { 'src/lib/patientCode.ts': {}, 'src/lib/db.ts': { prisma: {
++      adverseEventAlert: alertModel, $transaction: async (fn) => fn({ adverseEventAlert: alertModel, patientActivity: { create: async ({ data }) => { assert.equal(data.type, 'ALERT_SENT'); activity++; } } }),
++    } } });
++    await deliverAlert('fake-alert'); await deliverAlert('fake-alert');
++    assert.equal(status, 'SENT'); assert.equal(requests, 1); assert.equal(activity, 1);
++  } finally {
++    global.fetch = savedFetch;
++    if (key === undefined) delete process.env.RESEND_API_KEY; else process.env.RESEND_API_KEY = key;
++    if (sender === undefined) delete process.env.RESEND_FROM_EMAIL; else process.env.RESEND_FROM_EMAIL = sender;
++  }
++});

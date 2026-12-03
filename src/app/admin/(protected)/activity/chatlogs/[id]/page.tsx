@@ -47,7 +47,7 @@ export default async function SessionChatLogsPage(ctx: ParamsMaybePromise) {
               {formatName(assignment.patient?.firstName, assignment.patient?.lastName)}
               {assignment.patient?.patientId ? ` · ${assignment.patient?.patientId}` : ""}
               {assignment.code?.code ? ` · Code ${assignment.code.code}` : ""}
-              {assignment.assignedFor ? ` · ${assignment.assignedFor.toISOString().slice(0, 10)}` : ""}
+              {` · Session started: ${formatStudyTime(assignment.sessionStartedAt, timezone)}`}
             </p>
           </div>
           <Link className="pill-button pill-button-secondary" href="/admin/activity">

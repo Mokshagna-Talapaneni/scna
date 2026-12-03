@@ -35,7 +35,7 @@ export default function LoginPage() {
         throw new Error(json?.error || "Unable to log in. Please try again.");
       }
 
-      router.push("/consent");
+      router.replace("/consent");
     } catch (err) {
       setError((err as Error).message);
     } finally {
