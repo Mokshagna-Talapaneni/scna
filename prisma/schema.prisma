@@ -70,6 +70,8 @@ enum ConsentKind {
 }
 
 model Patient {
+  preTreatmentSurveys PreTreatmentSurvey[]
+  adverseEventAlerts AdverseEventAlert[]
   consents         ConsentRecord[]
   id               String             @id @default(cuid())
   patientId        String             @unique
@@ -118,6 +120,8 @@ model StimulationCode {
 }
 
 model CodeAssignment {
+  preTreatmentSurvey PreTreatmentSurvey?
+  adverseEventAlerts AdverseEventAlert[]
   sessionStartedAt     DateTime?
   stimulationStartedAt DateTime?
   sessionCompletedAt   DateTime?
@@ -240,6 +244,10 @@ model StudySettings {
 }
 
 model SurveyResponse {
+  burningScore Int?
+  alertPayload Json?
+  alertDispatchPending Boolean @default(false)
+  adverseEventAlerts AdverseEventAlert[]
   id               String   @id @default(cuid())
   patientId        String
   codeAssignmentId String?
@@ -323,5 +331,72 @@ model ConsentRecord {
   codeAssignment   CodeAssignment @relation(fields: [codeAssignmentId], references: [id])
 
   @@unique([codeAssignmentId, kind])
+  @@index([patientId, createdAt])
+}
+
+model PreTreatmentSurvey {
+  id               String @id @default(cuid())
+  patientId        String
+  codeAssignmentId String @unique
+  kssScore         Int
+  createdAt        DateTime @default(now())
+  patient          Patient @relation(fields: [patientId], references: [id])
+  codeAssignment   CodeAssignment @relation(fields: [codeAssignmentId], references: [id])
+  @@index([patientId, createdAt])
+}
+
+model AlertSettings {
+  id         String @id @default("default-alert-settings")
+  threshold  Int @default(7)
+  recipients String[] @default(["clee33@arizona.edu", "mokshatalapaneni@arizona.edu"])
+  updatedAt  DateTime @updatedAt
+}
+
+enum AlertStatus {
+  NEW
+  ACKNOWLEDGED
+  RESOLVED
+}
+
+enum AlertDeliveryStatus {
+  PENDING
+  SENDING
+  SENT
+  FAILED
+}
+
+model AdverseEventAlert {
+  id                   String @id @default(cuid())
+  patientId            String
+  codeAssignmentId     String
+  surveyResponseId     String
+  item                 String
+  score                Int
+  threshold            Int
+  recipients           String[]
+  timezone             String
+  patientIdentifier    String
+  occurredAt           DateTime
+  createdAt            DateTime @default(now())
+  status               AlertStatus @default(NEW)
+  acknowledgedBy       String?
+  acknowledgedAt       DateTime?
+  acknowledgementNotes String?
+  resolvedBy           String?
+  resolvedAt           DateTime?
+  resolutionNotes      String?
+  deliveryStatus       AlertDeliveryStatus @default(PENDING)
+  deliveryError        String?
+  deliveryAttemptId    String?
+  deliveryClaimedAt    DateTime?
+  deliveryAttempts     Int @default(0)
+  sentAt               DateTime?
+  providerMessageId    String?
+  patient              Patient @relation(fields: [patientId], references: [id])
+  codeAssignment       CodeAssignment @relation(fields: [codeAssignmentId], references: [id])
+  surveyResponse       SurveyResponse @relation(fields: [surveyResponseId], references: [id])
+  @@unique([surveyResponseId, item])
+  @@index([status, createdAt])
+  @@index([deliveryStatus, deliveryClaimedAt])
   @@index([patientId, createdAt])
 }

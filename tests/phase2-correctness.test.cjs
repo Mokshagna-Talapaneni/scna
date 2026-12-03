@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const { NextRequest } = require('next/server');
 const { load } = require('./load-ts.cjs');
 const session = { patientRecordId: 'fake-patient', patientId: 'FAKE-002', codeAssignmentId: 'fake-session' };
-const answers = { painScore: '0', itchingScore: '0', headacheScore: '1', fatigueScore: '2', dizzinessScore: '3' };
+const answers = { painScore: '0', itchingScore: '0', headacheScore: '1', fatigueScore: '2', dizzinessScore: '3', burningScore: '0' };
 const validation = load('src/lib/survey-validation.ts');
 test('required answers never default and whole-number validation is strict', () => {
   for (const key of Object.keys(answers)) for (const value of [undefined, null, '', ' ', false, '2x', 1.5]) {
@@ -20,9 +20,10 @@ test('optional effects require both fields and preserve intentional zero', () =>
 });
 function completionFixture(fail = false) {
   let survey = null; let completes = 0; const events = [];
-  const assignment = { id: 'fake-session', patientId: 'fake-patient', status: 'ACTIVE', codeId: 'fake-code', sessionCompletedAt: null,
+  const assignment = { id: 'fake-session', patientId: 'fake-patient', status: 'ACTIVE', preTreatmentSurvey: { kssScore: 4 }, codeId: 'fake-code', sessionCompletedAt: null,
     sessionStartedAt: new Date(), stimulationStartedAt: new Date(), consents: [{ kind: 'STUDY', choice: true }] };
   const tx = {
+    alertSettings: { findUnique: async () => null }, studySettings: { findFirst: async () => null },
     $executeRaw: async () => events.push('lock'),
     codeAssignment: { findFirst: async () => assignment, update: async ({ data }) => { events.push('redeem'); Object.assign(assignment, data); } },
     surveyResponse: { findFirst: async () => { events.push('existing'); return survey; }, create: async ({ data }) => { if (fail) throw Error('fake database outage'); survey = { id: 'fake-survey', ...data }; return survey; } },
@@ -69,7 +70,7 @@ test('refresh retry with a stale code ID does not consume another code', async (
 test('survey response clears the HttpOnly patient cookie only after success', async () => {
   const route = load('src/app/api/patient/survey/route.ts', {
     'src/lib/patient-access.ts': { requirePatient: async () => ({ session }), patientError: () => Response.json({}, { status: 500 }) },
-    'src/lib/complete-session.ts': { completeSession: async () => ({ created: true }) },
+    'src/lib/complete-session.ts': { completeSession: async () => ({ created: true, survey: { id: 'fake-survey', alertDispatchPending: false } }) },
   });
   const response = await route.POST(new NextRequest('https://example.test/api/patient/survey', { method: 'POST', body: JSON.stringify(answers) }));
   assert.equal(response.status, 200); assert.match(response.headers.get('set-cookie'), /patient_session=;/); assert.match(response.headers.get('set-cookie'), /Max-Age=0/);

@@ -24,7 +24,14 @@ export function validatePostSurvey(input: unknown) {
   };
   const a = optional(1), b = optional(2), c = optional(3);
   return { painScore: required("painScore", 100), itchingScore: required("itchingScore"), headacheScore: required("headacheScore"),
-    fatigueScore: required("fatigueScore"), dizzinessScore: required("dizzinessScore"),
+    fatigueScore: required("fatigueScore"), dizzinessScore: required("dizzinessScore"), burningScore: required("burningScore"),
     otherEffect1Label: a.label, otherEffect1Score: a.score, otherEffect2Label: b.label, otherEffect2Score: b.score,
     otherEffect3Label: c.label, otherEffect3Score: c.score };
+}
+
+export function validateKss(input: unknown) {
+  if (!input || typeof input !== "object") throw new SurveyValidationError("Select one sleepiness option.");
+  const score = integerAnswer((input as { kssScore?: unknown }).kssScore, 1, 9);
+  if (score === null) throw new SurveyValidationError("Select one sleepiness option from 1 to 9.");
+  return score;
 }

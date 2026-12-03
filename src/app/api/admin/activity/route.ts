@@ -30,6 +30,7 @@ async function handleGET(req: NextRequest) {
       orderBy: { assignedFor: "desc" },
       take: limit,
       include: {
+        preTreatmentSurvey: { select: { kssScore: true } },
         patient: { select: { id: true, patientId: true, firstName: true, lastName: true } },
         code: { select: { code: true } },
         _count: { select: { recordings: true, chatLogs: true, surveyResponses: true } },
@@ -50,6 +51,7 @@ async function handleGET(req: NextRequest) {
             headacheScore: true,
             fatigueScore: true,
             dizzinessScore: true,
+            burningScore: true,
             otherEffect1Label: true,
             otherEffect1Score: true,
             otherEffect2Label: true,
@@ -67,6 +69,7 @@ async function handleGET(req: NextRequest) {
       return ({
       id: assignment.id,
       assignedFor: assignment.assignedFor,
+      kssScore: assignment.preTreatmentSurvey?.kssScore ?? null,
       assignedAt: assignment.assignedAt,
       sessionStartedAt: assignment.sessionStartedAt,
       stimulationStartedAt: assignment.stimulationStartedAt,

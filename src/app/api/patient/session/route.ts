@@ -17,9 +17,10 @@ export async function POST(req: NextRequest) {
     if (!["INSTRUCTIONS", "STIMULATION"].includes(body?.event ?? "")) throw new PatientAccessError(400, "Invalid session event.");
     await prisma.$transaction(async (tx) => {
       await lockPatient(tx, session.patientRecordId);
-      const assignment = await tx.codeAssignment.findUnique({ where: { id: session.codeAssignmentId }, include: { consents: true } });
+      const assignment = await tx.codeAssignment.findUnique({ where: { id: session.codeAssignmentId }, include: { consents: true, preTreatmentSurvey: true } });
       if (!assignment || assignment.patientId !== session.patientRecordId || assignment.status !== "ACTIVE" || assignment.sessionCompletedAt) throw new PatientAccessError(401);
       if (!assignment.consents.some((c) => c.kind === "STUDY" && c.choice) || !assignment.consents.some((c) => c.kind === "VIDEO")) throw new PatientAccessError(409, "Complete consent first.");
+      if (!assignment.preTreatmentSurvey) throw new PatientAccessError(409, "Complete the Before-Treatment Survey first.");
       const now = new Date();
       await tx.codeAssignment.update({ where: { id: assignment.id }, data: {
         sessionStartedAt: assignment.sessionStartedAt ?? now,

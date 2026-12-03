@@ -10,7 +10,7 @@ export async function patientContext(session: PatientSessionPayload | null, allo
   if (!session) throw new PatientAccessError(401);
   const assignment = await prisma.codeAssignment.findFirst({
     where: { id: session.codeAssignmentId, patientId: session.patientRecordId, patient: { status: "ACTIVE" } },
-    include: { code: true, consents: true },
+    include: { code: true, consents: true, preTreatmentSurvey: true },
   });
   if (!assignment || (!allowCompleted && (assignment.status !== "ACTIVE" || assignment.sessionCompletedAt)) ||
       (allowCompleted && !["ACTIVE", "REDEEMED"].includes(assignment.status))) throw new PatientAccessError(401);
@@ -25,13 +25,15 @@ export function patientError(error: unknown) {
   if (error instanceof PatientAccessError && error.status === 401) clearPatientSession(response);
   return response;
 }
-export async function requirePatientPage(stage: "consent" | "camera" | "instructions" | "survey" | "resources") {
+export async function requirePatientPage(stage: "consent" | "camera" | "before" | "instructions" | "survey" | "resources") {
   let context;
   try { context = await patientContext(await getPatientSession()); }
   catch (error) { if (error instanceof PatientAccessError) redirect("/login"); throw error; }
   const { assignment } = context;
   if (stage !== "consent" && stage !== "resources" && !assignment.consents.some((c) => c.kind === "STUDY" && c.choice)) redirect("/consent");
-  if (["instructions", "survey"].includes(stage) && !assignment.consents.some((c) => c.kind === "VIDEO")) redirect("/video-recording-start");
+  if (["before", "instructions", "survey"].includes(stage) && !assignment.consents.some((c) => c.kind === "VIDEO")) redirect("/video-recording-start");
+  if (["instructions", "survey"].includes(stage) && !assignment.preTreatmentSurvey) redirect("/before-treatment-survey");
+  if (stage === "before" && assignment.preTreatmentSurvey) redirect("/instructions");
   if (stage === "survey" && !assignment.stimulationStartedAt) redirect("/instructions");
   if (stage === "instructions") await prisma.codeAssignment.updateMany({ where: { id: assignment.id, status: "ACTIVE", sessionStartedAt: null }, data: { sessionStartedAt: new Date() } });
   return context;

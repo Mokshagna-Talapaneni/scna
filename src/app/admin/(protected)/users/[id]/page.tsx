@@ -45,7 +45,7 @@ export default async function PatientDetailPage({ params }: PageProps) {
     where: { id },
     include: {
       codes: { select: { status: true } },
-      codeAssignments: { select: { sessionStartedAt: true, stimulationStartedAt: true, sessionCompletedAt: true, assignedFor: true, code: { select: { code: true } } }, orderBy: { assignedFor: "desc" }, take: 20 },
+      codeAssignments: { select: { preTreatmentSurvey: { select: { kssScore: true } }, surveyResponses: { select: { painScore: true, itchingScore: true, headacheScore: true, fatigueScore: true, dizzinessScore: true, burningScore: true }, take: 1, orderBy: { createdAt: "desc" } }, sessionStartedAt: true, stimulationStartedAt: true, sessionCompletedAt: true, assignedFor: true, code: { select: { code: true } } }, orderBy: { assignedFor: "desc" }, take: 20 },
       activities: { select: { createdAt: true, type: true }, orderBy: { createdAt: "desc" }, take: 200 },
     },
   });
@@ -96,14 +96,14 @@ export default async function PatientDetailPage({ params }: PageProps) {
           <table className="simple-table">
             <thead>
               <tr>
-                <th>Session started</th><th>Stimulation started</th><th>Completed</th>
+                <th>Session started</th><th>Stimulation started</th><th>Completed</th><th>KSS</th><th>Survey scores</th>
                 <th>Code</th>
               </tr>
             </thead>
             <tbody>
               {patient.codeAssignments.map((a, idx) => (
                 <tr key={idx}>
-                  <td>{formatStudyTime(a.sessionStartedAt, timezone)}</td><td>{formatStudyTime(a.stimulationStartedAt, timezone)}</td><td>{formatStudyTime(a.sessionCompletedAt, timezone)}</td>
+                  <td>{formatStudyTime(a.sessionStartedAt, timezone)}</td><td>{formatStudyTime(a.stimulationStartedAt, timezone)}</td><td>{formatStudyTime(a.sessionCompletedAt, timezone)}</td><td>{a.preTreatmentSurvey?.kssScore ?? "—"}</td><td>{a.surveyResponses[0] ? Object.entries(a.surveyResponses[0]).map(([key, value]) => `${key.replace("Score", "")}: ${value ?? "—"}`).join("; ") : "—"}</td>
                   <td>{a.code.code}</td>
                 </tr>
               ))}

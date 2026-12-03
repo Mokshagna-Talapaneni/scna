@@ -15,6 +15,8 @@ type SurveyRow = {
   headacheScore: number;
   fatigueScore: number;
   dizzinessScore: number;
+  burningScore: number | null;
+  codeAssignment?: { preTreatmentSurvey: { kssScore: number } | null } | null;
   otherEffect1Label?: string | null;
   otherEffect1Score?: number | null;
   otherEffect2Label?: string | null;
@@ -141,7 +143,7 @@ export default function AdminSurveysPage() {
               <th>Itching</th>
               <th>Headache</th>
               <th>Fatigue</th>
-              <th>Dizziness</th>
+              <th>Dizziness</th><th>Burning sensation</th><th>KSS</th>
               <th>Other effects</th>
             </tr>
           </thead>
@@ -154,7 +156,7 @@ export default function AdminSurveysPage() {
                 <td>{survey.itchingScore}</td>
                 <td>{survey.headacheScore}</td>
                 <td>{survey.fatigueScore}</td>
-                <td>{survey.dizzinessScore}</td>
+                <td>{survey.dizzinessScore}</td><td>{survey.burningScore ?? "—"}</td><td>{survey.codeAssignment?.preTreatmentSurvey?.kssScore ?? "—"}</td>
                 <td>
                   {[1, 2, 3].map((idx) => {
                     const label = survey[`otherEffect${idx}Label` as keyof SurveyRow] as string | null | undefined;

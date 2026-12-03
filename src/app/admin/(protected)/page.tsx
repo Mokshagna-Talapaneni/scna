@@ -1,3 +1,4 @@
+import { AlertInbox } from "@/components/AlertInbox";
 import { ContactFailures } from "@/components/ContactFailures";
 import { getStudyTimezone } from "@/lib/patientCode";
 import { formatStudyTime } from "@/lib/study-time";
@@ -59,6 +60,7 @@ export default async function AdminDashboardPage() {
 
   return (
     <div className="admin-stack">
+      <AlertInbox />
       <ContactFailures />
       <div className="admin-panel">
         <h1 className="page-title">Admin Home</h1>

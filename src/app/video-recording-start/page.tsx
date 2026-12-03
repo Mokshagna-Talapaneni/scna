@@ -13,6 +13,7 @@ export default function VideoRecordingStartPage() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   useEffect(() => {
     if (choice !== true || checking) return;
+    if (!navigator.mediaDevices?.getUserMedia) { setCameraError("Camera unavailable. You can continue without a recording."); return; }
     let cancelled = false;
     let stream: MediaStream | null = null;
     navigator.mediaDevices.getUserMedia({ video: true, audio: false }).then((result) => {
@@ -27,7 +28,7 @@ export default function VideoRecordingStartPage() {
     try {
       const response = await fetch("/api/patient/consent", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ kind: "VIDEO", choice }) });
       if (!response.ok) throw new Error((await response.json()).error || "Unable to save consent.");
-      router.replace("/instructions");
+      router.replace("/before-treatment-survey");
     } catch (error) { setError((error as Error).message); }
     finally { setSaving(false); }
   };
@@ -41,6 +42,6 @@ export default function VideoRecordingStartPage() {
     {cameraError && <p role="status">⚠ {cameraError}</p>}
     {choice === null && <p>Select Yes or No to continue.</p>}
     {error && <p role="alert">⚠ {error}</p>}
-    <button className="btn btn-primary" disabled={choice === null || saving || checking} onClick={save}>{saving ? "Saving…" : error ? "Retry" : "Continue to Instructions"}</button>
+    <button className="btn btn-primary" disabled={choice === null || saving || checking} onClick={save}>{saving ? "Saving…" : error ? "Retry" : "Continue"}</button>
   </div>;
 }
