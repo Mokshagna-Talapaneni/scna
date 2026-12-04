@@ -1,25 +1,19 @@
 import { withAdmin, ALL_ADMIN_ROLES } from "@/lib/admin-access";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
-import { getAdminSessionFromCookies, getAdminSessionFromRequestHeaders } from "@/lib/auth";
 
 type ContactSettingsBody = {
   studyEmail?: string;
   studyPhone?: string;
 };
 
-async function ensureAdmin(req: NextRequest) {
-  const session = getAdminSessionFromCookies(req.cookies) || getAdminSessionFromRequestHeaders(req.headers);
-  if (!session) throw new Error("unauthorized");
-}
 
 function normalizePhone(value: string) {
   return value.replace(/\s+/g, "");
 }
 
-async function handleGET(req: NextRequest) {
+async function handleGET() {
   try {
-    await ensureAdmin(req);
     const settings = await prisma.contactSettings.findFirst({
       orderBy: { createdAt: "desc" },
     });
@@ -36,7 +30,6 @@ async function handleGET(req: NextRequest) {
 
 async function handlePUT(req: NextRequest) {
   try {
-    await ensureAdmin(req);
     const body = (await req.json().catch(() => ({}))) as ContactSettingsBody;
     const studyEmail = body.studyEmail?.trim();
     const studyPhoneRaw = body.studyPhone?.trim();

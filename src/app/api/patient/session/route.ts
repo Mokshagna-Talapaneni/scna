@@ -1,3 +1,4 @@
+import { consentNotConfigured, CONSENT_CONFIGURATION_ERROR } from "@/lib/consent";
 import { NextRequest, NextResponse } from "next/server";
 import { requirePatient, patientError, PatientAccessError } from "@/lib/patient-access";
 import { prisma } from "@/lib/db";
@@ -13,6 +14,7 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   try {
     const { session } = await requirePatient(req);
+    if (consentNotConfigured()) throw new PatientAccessError(503, CONSENT_CONFIGURATION_ERROR);
     const body = await readJsonLimited(req, 1024) as { event?: string };
     if (!["INSTRUCTIONS", "STIMULATION"].includes(body?.event ?? "")) throw new PatientAccessError(400, "Invalid session event.");
     await prisma.$transaction(async (tx) => {

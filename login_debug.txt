@@ -1,0 +1,881 @@
+
+
+===== src/app/api/patient/login/route.ts =====
+import { NextRequest, NextResponse } from "next/server";
+import bcrypt from "bcryptjs";
+import { prisma } from "@/lib/db";
+import { readJsonLimited } from "@/lib/request-body";
+import { sessionTimes } from "@/lib/session";
+import { setPatientSessionCookie } from "@/lib/auth";
+import { ensureTodayCodeForPatient } from "@/lib/patientCode";
+import { patientLoginAttempt, patientLoginKeys, PATIENT_LOGIN_LIMIT_MESSAGE } from "@/lib/patient-login-attempts";
+const invalid = () => NextResponse.json({ error: "Invalid Patient ID or PIN." }, { status: 401, headers: { "Cache-Control": "no-store" } });
+export async function POST(req: NextRequest) {
+  try {
+    await prisma.loginAttempt.deleteMany({ where: { createdAt: { lt: new Date(Date.now() - 24 * 60 * 60 * 1000) } } });
+    const body = await readJsonLimited(req, 4096).catch(() => null) as { patientId?: unknown; pin?: unknown } | null;
+    const patientId = typeof body?.patientId === "string" ? body.patientId.trim() : "";
+    const pin = typeof body?.pin === "string" ? body.pin : "";
+    const validInput = !!patientId && patientId.length <= 254 && /^\d{4}$/.test(pin);
+    const result = await patientLoginAttempt(patientLoginKeys(req, patientId.slice(0, 254)), async (tx) => {
+      if (!validInput || !process.env.AUTH_SECRET) return null;
+      // DOB no longer used for login; removal pending study decision.
+      const matches = await tx.patient.findMany({ where: { patientId: { equals: patientId, mode: "insensitive" } }, take: 2,
+        select: { id: true, patientId: true, firstName: true, lastName: true, pinHash: true, status: true } });
+      const patient = matches.length === 1 ? matches[0] : null;
+      const pinOk = await bcrypt.compare(pin, patient?.pinHash ?? "$2b$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy");
+      return patient && patient.status === "ACTIVE" && pinOk ? patient : null;
+    });
+    if (!validInput) return NextResponse.json({ error: "Enter your Patient ID and 4-digit PIN." }, { status: 400, headers: { "Cache-Control": "no-store" } });
+    if (result.limited) return NextResponse.json({ error: PATIENT_LOGIN_LIMIT_MESSAGE }, { status: 429, headers: { "Cache-Control": "no-store" } });
+    const patient = result.patient;
+    if (!patient) return invalid();
+    // Assignment helper owns CODE_ASSIGNED logging; do not duplicate it here.
+    const assignment = await ensureTodayCodeForPatient(patient.id);
+    if (!assignment || assignment.status !== "ACTIVE" || assignment.sessionCompletedAt) return invalid();
+    await prisma.patient.update({ where: { id: patient.id }, data: { lastLoginAt: new Date() } });
+    await prisma.patientActivity.create({ data: { patientId: patient.id, type: "LOGIN", note: "Patient logged in" } });
+    const response = NextResponse.json({ patientId: patient.patientId, name: [patient.firstName, patient.lastName].filter(Boolean).join(" ") || null,
+      todaysCode: assignment.code.code, assignedFor: assignment.assignedFor.toISOString(), status: "assigned" }, { headers: { "Cache-Control": "no-store" } });
+    setPatientSessionCookie(response, { patientRecordId: patient.id, patientId: patient.patientId, codeAssignmentId: assignment.id, ...sessionTimes() });
+    return response;
+  } catch { return invalid(); }
+}
+
+
+===== src/app/api/admin/patients/[id]/reset-pin/route.ts =====
+import { withAdmin, ALL_ADMIN_ROLES } from "@/lib/admin-access";
+import { NextRequest, NextResponse } from "next/server";
+import bcrypt from "bcryptjs";
+import { prisma } from "@/lib/db";
+import { getAdminSessionFromCookies, getAdminSessionFromRequestHeaders } from "@/lib/auth";
+
+async function ensureAdmin(req: NextRequest) {
+  const session = getAdminSessionFromCookies(req.cookies) || getAdminSessionFromRequestHeaders(req.headers);
+  if (!session) throw new Error("unauthorized");
+}
+
+async function handlePOST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  try {
+    await ensureAdmin(req);
+    const { id } = await params;
+    const body = await req.json().catch(() => ({}));
+    if (typeof body?.pin !== "string" || !/^[0-9]{4}$/.test(body.pin)) return NextResponse.json({ error: "PIN must be 4 digits" }, { status: 400 });
+    const pin = body.pin;
+    const pinHash = await bcrypt.hash(pin, 10);
+
+    const updated = await prisma.patient.update({
+      where: { id },
+      data: { pinHash },
+      select: { id: true, patientId: true },
+    });
+
+    return NextResponse.json({ ok: true, patientId: updated.patientId });
+  } catch (err) {
+    const msg = (err as Error).message;
+    if (msg === "unauthorized") {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+    if (msg?.includes("required") || msg?.includes("digits")) {
+      return NextResponse.json({ error: msg }, { status: 400 });
+    }
+    if (msg?.includes("Record to update not found")) {
+      return NextResponse.json({ error: "Patient not found." }, { status: 404 });
+    }
+    console.error("POST /api/admin/patients/[id]/reset-pin error", err);
+    return NextResponse.json({ error: "Unable to reset PIN." }, { status: 500 });
+  }
+}
+
+export const POST = withAdmin(ALL_ADMIN_ROLES, "RESET_PIN", handlePOST);
+
+
+===== src/app/api/admin/patients/route.ts =====
+import { createPatientWithId } from "@/lib/patient-id";
+import { withAdmin, ALL_ADMIN_ROLES } from "@/lib/admin-access";
+import { NextRequest, NextResponse } from "next/server";
+import bcrypt from "bcryptjs";
+import { prisma } from "@/lib/db";
+import { getAdminSessionFromCookies, getAdminSessionFromRequestHeaders } from "@/lib/auth";
+import { parseDate, requirePin, requireString } from "@/lib/validation";
+
+async function ensureAdmin(req: NextRequest) {
+  const session =
+    getAdminSessionFromCookies(req.cookies) ||
+    getAdminSessionFromRequestHeaders(req.headers);
+  if (!session) {
+    throw new Error("unauthorized");
+  }
+}
+
+
+async function handleGET(req: NextRequest) {
+  try {
+    await ensureAdmin(req);
+    const patients = await prisma.patient.findMany({
+      orderBy: { createdAt: "desc" },
+      select: {
+        id: true,
+        patientId: true,
+        firstName: true,
+        lastName: true,
+        dob: true,
+        status: true,
+        lastLoginAt: true,
+        createdAt: true,
+        updatedAt: true,
+      },
+    });
+    return NextResponse.json({ patients });
+  } catch (err) {
+    if ((err as Error).message === "unauthorized") {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+    console.error("GET /api/admin/patients error", err);
+    return NextResponse.json({ error: "Unable to fetch patients." }, { status: 500 });
+  }
+}
+
+async function handlePOST(req: NextRequest) {
+  try {
+    await ensureAdmin(req);
+    const body = await req.json().catch(() => ({}));
+    const firstName = requireString(body.firstName, "First name");
+    const lastName = requireString(body.lastName, "Last name");
+    const dob = parseDate(requireString(body.dob, "Date of birth"), "Date of birth");
+    const pin = requirePin(requireString(body.pin, "PIN"));
+
+    const pinHash = await bcrypt.hash(pin, 10);
+
+    const created = await createPatientWithId({ firstName, lastName, dob, pinHash });
+
+    return NextResponse.json({ patient: created });
+  } catch (err) {
+    const msg = (err as Error).message;
+    if (msg === "unauthorized") {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+    if (msg?.includes("required") || msg?.includes("invalid") || msg?.includes("digits")) {
+      return NextResponse.json({ error: msg }, { status: 400 });
+    }
+    if (msg?.includes("Unique constraint") || msg?.includes("unique")) {
+      return NextResponse.json({ error: "Unable to allocate a Patient ID. Please contact an administrator." }, { status: 409 });
+    }
+    console.error("POST /api/admin/patients error", err);
+    return NextResponse.json({ error: "Unable to create patient." }, { status: 500 });
+  }
+}
+
+export const GET = withAdmin(ALL_ADMIN_ROLES, "VIEW", handleGET);
+
+export const POST = withAdmin(ALL_ADMIN_ROLES, "EDIT", handlePOST);
+
+
+===== src/app/login/page.tsx =====
+"use client";
+
+import { useRouter } from "next/navigation";
+import { useForm } from "react-hook-form";
+import { useState } from "react";
+
+type LoginFormValues = {
+  patientId: string;
+  pin: string;
+};
+
+export default function LoginPage() {
+  const router = useRouter();
+  const { register, handleSubmit } = useForm<LoginFormValues>();
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+
+  const onSubmit = async (data: LoginFormValues) => {
+    setError(null);
+    setLoading(true);
+    try {
+      const res = await fetch("/api/patient/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          patientId: data.patientId,
+          pin: data.pin,
+        }),
+      });
+
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(json?.error || "Unable to log in. Please try again.");
+      }
+
+      router.replace("/consent");
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div>
+      <h1 className="page-title">Patient Information</h1>
+
+      <p className="page-subtitle">
+        Enter your Patient ID and 4-digit PIN. If you are unsure, contact the study team.
+      </p>
+
+      <form onSubmit={handleSubmit(onSubmit)}>
+        <div className="form-field">
+          <label className="form-label" htmlFor="patientId">
+            Patient ID
+          </label>
+          <input
+            id="patientId"
+            className="form-input"
+            placeholder="e.g., SL01" autoComplete="off" autoCapitalize="characters"
+            {...register("patientId", { required: true })}
+          />
+        </div>
+
+
+        <div className="form-field">
+          <label className="form-label" htmlFor="pin">
+            4-digit PIN
+          </label>
+          <input
+            id="pin"
+            type="password" autoComplete="off"
+            className="form-input"
+            placeholder="Enter your 4-digit PIN"
+            inputMode="numeric"
+            pattern="[0-9]{4}"
+            title="Please enter exactly 4 digits"
+            maxLength={4}
+            {...register("pin", { required: true })}
+          />
+        </div>
+
+        {error && <p className="form-error">{error}</p>}
+
+        <div className="button-row">
+          <button type="submit" className="btn btn-primary" disabled={loading}>
+            {loading ? "Signing in..." : "Continue"}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+
+===== src/lib/validation.ts =====
+export function requireString(value: unknown, name: string) {
+  if (typeof value !== "string" || !value.trim()) {
+    throw new Error(`${name} is required`);
+  }
+  return value.trim();
+}
+
+export function parseDate(value: string, name: string) {
+  const d = new Date(value);
+  if (isNaN(d.getTime())) {
+    throw new Error(`${name} is invalid`);
+  }
+  return d;
+}
+
+export function requirePin(pin: string) {
+  const cleaned = pin.trim();
+  if (!/^\d{4}$/.test(cleaned)) {
+    throw new Error("PIN must be 4 digits");
+  }
+  return cleaned;
+}
+
+
+===== src/lib/auth.ts =====
+import { cookies } from "next/headers";
+import { NextResponse } from "next/server";
+import crypto from "crypto";
+
+export const PATIENT_SESSION_COOKIE = "patient_session";
+export const ADMIN_SESSION_COOKIE = "admin_session";
+
+import { isAdminSession, isPatientSession, type AdminSessionPayload, type PatientSessionPayload } from "./session";
+export type { AdminSessionPayload, PatientSessionPayload } from "./session";
+
+function requireSecret() {
+  const secret = process.env.AUTH_SECRET;
+  if (!secret) {
+    throw new Error("AUTH_SECRET is not set");
+  }
+  return secret;
+}
+
+function signPayload(encodedPayload: string) {
+  const secret = requireSecret();
+  return crypto
+    .createHmac("sha256", secret)
+    .update(encodedPayload)
+    .digest("hex");
+}
+
+function encodePayload(payload: PatientSessionPayload | AdminSessionPayload) {
+  return Buffer.from(JSON.stringify(payload)).toString("base64url");
+}
+
+function decodePayload<T>(encoded: string): T {
+  const decoded = Buffer.from(encoded, "base64url").toString("utf8");
+  return JSON.parse(decoded) as T;
+}
+
+export function createPatientSessionToken(payload: PatientSessionPayload) {
+  const encodedPayload = encodePayload(payload);
+  const signature = signPayload(encodedPayload);
+  return `${encodedPayload}.${signature}`;
+}
+
+export function verifyPatientSessionToken(token: string): PatientSessionPayload | null {
+  const payload = verifyToken(token);
+  return isPatientSession(payload) ? payload : null;
+}
+
+export async function getPatientSession(): Promise<PatientSessionPayload | null> {
+  try {
+    const store = await cookies();
+    const token = store.get(PATIENT_SESSION_COOKIE)?.value;
+    if (!token) return null;
+    return verifyPatientSessionToken(token);
+  } catch (err) {
+    console.error("Failed to read patient session", err);
+    return null;
+  }
+}
+
+export function createAdminSessionToken(payload: AdminSessionPayload) {
+  const encodedPayload = encodePayload(payload);
+  const signature = signPayload(encodedPayload);
+  return `${encodedPayload}.${signature}`;
+}
+
+export function verifyAdminSessionToken(token: string): AdminSessionPayload | null {
+  const payload = verifyToken(token);
+  return isAdminSession(payload) ? payload : null;
+}
+function verifyToken(token: string): unknown {
+  try {
+    if (token.length > 4096) return null;
+    const parts = token.split(".");
+    if (parts.length !== 2 || !/^[a-f0-9]{64}$/.test(parts[1])) return null;
+    const [encoded, signature] = parts;
+    if (!crypto.timingSafeEqual(Buffer.from(signature, "hex"), Buffer.from(signPayload(encoded), "hex"))) return null;
+    return decodePayload<unknown>(encoded);
+  } catch {
+    return null;
+  }
+}
+
+export async function getAdminSession(): Promise<AdminSessionPayload | null> {
+  try {
+    const store = await cookies();
+    const token = store.get(ADMIN_SESSION_COOKIE)?.value;
+    if (!token) return null;
+    return verifyAdminSessionToken(token);
+  } catch (err) {
+    console.error("Failed to read admin session", err);
+    return null;
+  }
+}
+
+type CookieStore = { get(name: string): { value?: string } | undefined };
+
+export function getAdminSessionFromCookies(store: CookieStore): AdminSessionPayload | null {
+  try {
+    const token = store.get(ADMIN_SESSION_COOKIE)?.value;
+    if (!token) return null;
+    return verifyAdminSessionToken(token);
+  } catch (err) {
+    console.error("Failed to read admin session from provided cookies", err);
+    return null;
+  }
+}
+
+export function getPatientSessionFromCookies(
+  store: CookieStore
+): PatientSessionPayload | null {
+  try {
+    const token = store.get(PATIENT_SESSION_COOKIE)?.value;
+    if (!token) return null;
+    return verifyPatientSessionToken(token);
+  } catch (err) {
+    console.error("Failed to read patient session from provided cookies", err);
+    return null;
+  }
+}
+
+function parseCookieHeader(header?: string | null) {
+  const out: Record<string, string> = {};
+  if (!header) return out;
+  header.split(";").forEach((part) => {
+    const [key, ...rest] = part.split("=");
+    if (!key || !rest.length) return;
+    out[key.trim()] = rest.join("=").trim();
+  });
+  return out;
+}
+
+export function getAdminSessionFromRequestHeaders(headers: Headers): AdminSessionPayload | null {
+  const parsed = parseCookieHeader(headers.get("cookie"));
+  const token = parsed[ADMIN_SESSION_COOKIE];
+  if (!token) return null;
+  return verifyAdminSessionToken(token) ?? null;
+}
+
+function setCookie(
+  res: NextResponse,
+  name: string,
+  value: string,
+  maxAgeSeconds: number | undefined = 60 * 60 * 24
+) {
+  res.cookies.set({
+    name,
+    value,
+    httpOnly: true,
+    sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
+    path: "/",
+    maxAge: maxAgeSeconds,
+  });
+}
+
+export function setPatientSessionCookie(res: NextResponse, payload: PatientSessionPayload) {
+  const token = createPatientSessionToken(payload);
+  setCookie(res, PATIENT_SESSION_COOKIE, token, 60 * 60 * 24);
+}
+
+export function clearPatientSession(res: NextResponse) {
+  setCookie(res, PATIENT_SESSION_COOKIE, "", 0);
+}
+
+export function setAdminSessionCookie(res: NextResponse, payload: AdminSessionPayload) {
+  const token = createAdminSessionToken(payload);
+  setCookie(res, ADMIN_SESSION_COOKIE, token, 60 * 60 * 24);
+}
+
+export function clearAdminSession(res: NextResponse) {
+  setCookie(res, ADMIN_SESSION_COOKIE, "", 0);
+}
+
+
+===== prisma/schema.prisma =====
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL_POOLED")
+  directUrl = env("DATABASE_URL")
+}
+
+enum CodeStatus {
+  AVAILABLE
+  ASSIGNED
+  USED
+  INACTIVE
+}
+
+enum CodeAssignmentStatus {
+  ACTIVE
+  EXPIRED
+  REDEEMED
+  CANCELLED
+}
+
+enum AssignmentMode {
+  SEQUENTIAL
+  RANDOM
+}
+
+enum PatientStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum ActivityType {
+  LOGIN
+  CODE_ASSIGNED
+  SESSION_COMPLETE
+  RECORDING_FAILED
+  CONSENT_GIVEN
+  ALERT_SENT
+}
+
+enum ChatRole {
+  user
+  assistant
+}
+
+enum DocumentSourceType {
+  TEXT
+  URL
+  PDF
+}
+
+enum AdminRole {
+  ADMIN
+  SUB_ADMIN
+}
+
+enum VideoRecordingStatus {
+  PENDING
+  UPLOADED
+  FAILED
+  PERMISSION_DENIED
+}
+
+enum ConsentKind {
+  STUDY
+  VIDEO
+}
+
+model Patient {
+  preTreatmentSurveys PreTreatmentSurvey[]
+  adverseEventAlerts AdverseEventAlert[]
+  consents         ConsentRecord[]
+  id               String             @id @default(cuid())
+  patientId        String             @unique
+  firstName        String?
+  lastName         String?
+  dob              DateTime
+  pinHash          String
+  status           PatientStatus      @default(ACTIVE)
+  lastLoginAt      DateTime?
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @updatedAt
+  codeAssignments  CodeAssignment[]
+  codes            StimulationCode[]
+  contactMessages  ContactMessage[]
+  outboundMessages OutboundMessage[]
+  chatLogs         ChatLog[]
+  activities       PatientActivity[]
+  recordings       VideoRecording[]
+  surveyResponses  SurveyResponse[]
+}
+
+model AdminUser {
+  role             AdminRole         @default(SUB_ADMIN)
+  id               String            @id @default(cuid())
+  email            String            @unique
+  passwordHash     String
+  name             String?
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+  outboundMessages OutboundMessage[]
+}
+
+model StimulationCode {
+  id            String           @id @default(cuid())
+  code          String
+  label         String?
+  status        CodeStatus       @default(AVAILABLE)
+  sequenceOrder Int?
+  patientId     String
+  createdAt     DateTime         @default(now())
+  updatedAt     DateTime         @updatedAt
+  assignments   CodeAssignment[]
+  patient       Patient          @relation(fields: [patientId], references: [id])
+
+  @@unique([patientId, code])
+}
+
+model CodeAssignment {
+  preTreatmentSurvey PreTreatmentSurvey?
+  adverseEventAlerts AdverseEventAlert[]
+  sessionStartedAt     DateTime?
+  stimulationStartedAt DateTime?
+  sessionCompletedAt   DateTime?
+  consents             ConsentRecord[]
+  id           String                @id @default(cuid())
+  patientId    String
+  codeId       String
+  assignedAt   DateTime              @default(now())
+  assignedFor  DateTime
+  redeemedAt   DateTime?
+  status       CodeAssignmentStatus  @default(ACTIVE)
+  modeUsed     AssignmentMode?
+  patient      Patient               @relation(fields: [patientId], references: [id])
+  code         StimulationCode       @relation(fields: [codeId], references: [id])
+  chatLogs     ChatLog[]
+  recordings   VideoRecording[]
+  surveyResponses SurveyResponse[]
+
+  @@unique([patientId, assignedFor])
+  @@index([patientId])
+  @@index([codeId])
+}
+
+model ContactSettings {
+  id             String          @id @default(cuid())
+  studyEmail     String
+  studyPhone     String
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+}
+
+model ContactMessage {
+  id             String   @id @default(cuid())
+  patientId      String?
+  message        String
+  deliveredEmail Boolean  @default(false)
+  deliveredSms   Boolean  @default(false)
+  emailError     String?
+  smsError       String?
+  createdAt      DateTime @default(now())
+  studyEmail     String?
+  studyPhone     String?
+  patient        Patient? @relation(fields: [patientId], references: [id])
+
+  @@index([patientId, createdAt])
+}
+
+model OutboundMessage {
+  id                 String     @id @default(cuid())
+  adminId            String?
+  patientId          String?
+  body               String
+  providerMessageId  String?
+  delivered          Boolean    @default(false)
+  createdAt          DateTime   @default(now())
+  admin              AdminUser? @relation(fields: [adminId], references: [id])
+  patient            Patient?   @relation(fields: [patientId], references: [id])
+
+  @@index([patientId])
+  @@index([adminId])
+}
+
+model ChatLog {
+  id        String   @id @default(cuid())
+  patientId String?
+  codeAssignmentId String?
+  role      ChatRole
+  content   String
+  page      String?
+  retrievedChunks Json?
+  modelName String?
+  responseLatencyMs Int?
+  createdAt DateTime @default(now())
+  patient   Patient? @relation(fields: [patientId], references: [id])
+  codeAssignment CodeAssignment? @relation(fields: [codeAssignmentId], references: [id])
+
+  @@index([patientId, createdAt])
+  @@index([codeAssignmentId])
+}
+
+model PatientActivity {
+  id        String        @id @default(cuid())
+  patientId String
+  type      ActivityType
+  note      String?
+  createdAt DateTime       @default(now())
+  patient   Patient        @relation(fields: [patientId], references: [id])
+
+  @@index([patientId, createdAt])
+}
+
+model VideoRecording {
+  id               String               @id @default(cuid())
+  patientId        String
+  codeAssignmentId String?
+  sessionStartedAt DateTime
+  sessionEndedAt   DateTime?
+  durationSec      Int?
+  status           VideoRecordingStatus
+  storageKey       String?
+  storageUrl       String?
+  failureReason    String?
+  createdAt        DateTime             @default(now())
+  patient          Patient              @relation(fields: [patientId], references: [id])
+  codeAssignment   CodeAssignment?      @relation(fields: [codeAssignmentId], references: [id])
+
+  @@index([patientId, createdAt])
+  @@index([codeAssignmentId])
+}
+
+model StudySettings {
+  id                    String         @id @default(cuid())
+  assignmentMode        AssignmentMode @default(SEQUENTIAL)
+  timezone              String         @default("America/Phoenix")
+  lowCodeThreshold      Int            @default(3)
+  inactiveDaysThreshold Int            @default(7)
+  chatQuotaExceededAt   DateTime?
+  createdAt             DateTime       @default(now())
+  updatedAt             DateTime       @updatedAt
+}
+
+model SurveyResponse {
+  burningScore Int?
+  alertPayload Json?
+  alertDispatchPending Boolean @default(false)
+  adverseEventAlerts AdverseEventAlert[]
+  id               String   @id @default(cuid())
+  patientId        String
+  codeAssignmentId String?
+  painScore        Int
+  itchingScore     Int
+  headacheScore    Int
+  fatigueScore     Int
+  dizzinessScore   Int
+  otherEffect1Label String?
+  otherEffect1Score Int?
+  otherEffect2Label String?
+  otherEffect2Score Int?
+  otherEffect3Label String?
+  otherEffect3Score Int?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+  patient          Patient  @relation(fields: [patientId], references: [id])
+  codeAssignment   CodeAssignment? @relation(fields: [codeAssignmentId], references: [id])
+
+  @@index([patientId, createdAt])
+  @@index([codeAssignmentId])
+}
+
+model KnowledgeDocument {
+  id         String             @id @default(cuid())
+  title      String
+  sourceType DocumentSourceType @default(TEXT)
+  contentText String?           @db.Text
+  sourceUrl  String?
+  enabled    Boolean            @default(true)
+  createdAt  DateTime           @default(now())
+  updatedAt  DateTime           @updatedAt
+  chunks     KnowledgeChunk[]
+}
+
+model KnowledgeChunk {
+  id         String   @id @default(cuid())
+  documentId String
+  chunkIndex Int
+  content    String   @db.Text
+  embedding  Float[]
+  createdAt  DateTime @default(now())
+  document   KnowledgeDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
+
+  @@unique([documentId, chunkIndex])
+  @@index([documentId])
+}
+
+// Actor snapshots survive account deletion. No credentials or survey contents.
+model AuditLog {
+  id        String    @id @default(cuid())
+  actor     String
+  role      AdminRole
+  action    String
+  target    String
+  timestamp DateTime  @default(now())
+
+  @@index([timestamp, id])
+  @@index([actor, timestamp])
+}
+
+// Shared by all Vercel instances. Keys are HMACs, never plaintext credentials/IPs.
+model LoginRateLimit {
+  key String @id
+  requests Int @default(0)
+  windowStart DateTime @default(now())
+}
+
+model IdCounter {
+  name String @id
+  value Int
+}
+
+model ConsentRecord {
+  id               String @id @default(cuid())
+  patientId        String
+  codeAssignmentId String
+  kind             ConsentKind
+  version          String
+  choice           Boolean
+  createdAt        DateTime @default(now())
+  patient          Patient @relation(fields: [patientId], references: [id])
+  codeAssignment   CodeAssignment @relation(fields: [codeAssignmentId], references: [id])
+
+  @@unique([codeAssignmentId, kind])
+  @@index([patientId, createdAt])
+}
+
+model PreTreatmentSurvey {
+  id               String @id @default(cuid())
+  patientId        String
+  codeAssignmentId String @unique
+  kssScore         Int
+  createdAt        DateTime @default(now())
+  patient          Patient @relation(fields: [patientId], references: [id])
+  codeAssignment   CodeAssignment @relation(fields: [codeAssignmentId], references: [id])
+  @@index([patientId, createdAt])
+}
+
+model AlertSettings {
+  id         String @id @default("default-alert-settings")
+  threshold  Int @default(7)
+  recipients String[] @default(["clee33@arizona.edu", "mokshatalapaneni@arizona.edu"])
+  updatedAt  DateTime @updatedAt
+}
+
+enum AlertStatus {
+  NEW
+  ACKNOWLEDGED
+  RESOLVED
+}
+
+enum AlertDeliveryStatus {
+  PENDING
+  SENDING
+  SENT
+  FAILED
+}
+
+model AdverseEventAlert {
+  id                   String @id @default(cuid())
+  patientId            String
+  codeAssignmentId     String
+  surveyResponseId     String
+  item                 String
+  score                Int
+  threshold            Int
+  recipients           String[]
+  timezone             String
+  patientIdentifier    String
+  occurredAt           DateTime
+  createdAt            DateTime @default(now())
+  status               AlertStatus @default(NEW)
+  acknowledgedBy       String?
+  acknowledgedAt       DateTime?
+  acknowledgementNotes String?
+  resolvedBy           String?
+  resolvedAt           DateTime?
+  resolutionNotes      String?
+  deliveryStatus       AlertDeliveryStatus @default(PENDING)
+  deliveryError        String?
+  deliveryAttemptId    String?
+  deliveryClaimedAt    DateTime?
+  deliveryAttempts     Int @default(0)
+  sentAt               DateTime?
+  providerMessageId    String?
+  patient              Patient @relation(fields: [patientId], references: [id])
+  codeAssignment       CodeAssignment @relation(fields: [codeAssignmentId], references: [id])
+  surveyResponse       SurveyResponse @relation(fields: [surveyResponseId], references: [id])
+  @@unique([surveyResponseId, item])
+  @@index([status, createdAt])
+  @@index([deliveryStatus, deliveryClaimedAt])
+  @@index([patientId, createdAt])
+}
+
+model LoginAttempt {
+  id String @id @default(cuid())
+  key String
+  success Boolean
+  createdAt DateTime @default(now())
+  @@index([key, createdAt])
+}

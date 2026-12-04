@@ -25,7 +25,7 @@ export function AdminLogoutBar({ email, role }: { email: string; role: "ADMIN" |
     <div className="admin-logout-bar">
       <div className="admin-logout-brand">
         <Image src="/icon.svg" alt="tDCS" width={24} height={24} />
-        <span>Admin</span>
+        <span>Sleep &amp; Circadian Neuromodulation Assistant</span>
       </div>
       <div className="admin-logout-links">
 {role === "ADMIN" && <><Link href="/admin/audit">Audit log</Link></>}

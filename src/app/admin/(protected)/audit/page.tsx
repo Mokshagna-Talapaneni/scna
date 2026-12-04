@@ -1,3 +1,4 @@
+import { formatStudyTime } from "@/lib/study-time";
 import Link from "next/link";
 import { requireAdminPage } from "@/lib/admin-access";
 import { prisma } from "@/lib/db";
@@ -14,7 +15,7 @@ export default async function AuditPage({ searchParams }: { searchParams: Promis
     <div className="table-wrapper"><table className="simple-table"><thead><tr>
       <th>Time</th><th>Actor</th><th>Role</th><th>Action</th><th>Target</th>
     </tr></thead><tbody>{logs.map((log) => <tr key={log.id}>
-      <td>{new Intl.DateTimeFormat("en-US", { timeZone: timezone, dateStyle: "medium", timeStyle: "long" }).format(log.timestamp)}</td>
+      <td>{formatStudyTime(log.timestamp, timezone)}</td>
       <td>{log.actor}</td><td>{log.role}</td><td>{log.action}</td><td>{log.target}</td>
     </tr>)}</tbody></table></div>
     {logs.length === 100 && <Link href={`/admin/audit?cursor=${logs[99].id}`}>Older entries →</Link>}

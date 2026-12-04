@@ -18,7 +18,7 @@ export default function ResourceDock() {
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
 
-  const shouldHide = useMemo(() => pathname?.startsWith("/admin"), [pathname]);
+  const shouldHide = useMemo(() => pathname === "/login" || pathname === "/exit" || pathname?.startsWith("/admin"), [pathname]);
   if (shouldHide) return null;
 
   return (

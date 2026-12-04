@@ -141,6 +141,7 @@ export default function InstructionsPage() {
   const [showContactModal, setShowContactModal] = useState(false);
   const [contactMessage, setContactMessage] = useState("");
   const [contactLoading, setContactLoading] = useState(false);
+  const [contactResult, setContactResult] = useState<string | null>(null);
   const [contactError, setContactError] = useState<string | null>(null);
   const [recordingLatched, setRecordingLatched] = useState(true);
   const [recordingAllowed, setRecordingAllowed] = useState(false);
@@ -210,7 +211,7 @@ export default function InstructionsPage() {
         throw new Error(json?.error || "Unable to send message.");
       }
       setShowContactModal(false);
-      alert(`Email: ${json.email}. SMS: ${json.sms}.`);
+      setContactResult(json.email === "sent" && json.sms === "sent" ? "Your message was sent to the study team." : `Your message was sent. If this is urgent, also call the study team at ${json.phone || "the study contact number"}.`);
     } catch (err) {
       setContactError((err as Error).message);
     } finally {
@@ -313,6 +314,7 @@ export default function InstructionsPage() {
 
   return (
     <div className="instructions-root">
+      {contactResult && <p role="status">{contactResult}</p>}
       <div className="instructions-shell">
         <aside className="instructions-island">
           <RecordingWidget active={isRecordingActive && !checking} preview={recordingAllowed && !checking} onFinished={() => { if (finishing) router.replace("/survey"); }} />
@@ -454,7 +456,7 @@ export default function InstructionsPage() {
                 Cancel
               </button>
               <button className="btn btn-primary" onClick={sendContactMessage} disabled={contactLoading}>
-                {contactLoading ? "Sending..." : "Send message"}
+                {contactLoading ? "Sending..." : contactError ? "Retry" : "Send message"}
               </button>
             </div>
           </div>

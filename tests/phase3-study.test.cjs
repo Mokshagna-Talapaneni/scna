@@ -28,7 +28,7 @@ test('each side effect including completed optional effects triggers at 7, never
 });
 test('alert email includes only patient ID, canonical item, score and study-local time', () => {
   const text = rules.alertEmailText({ patientIdentifier: 'FAKE-003', item: 'Other effect 1', score: 7, occurredAt: new Date('2026-12-02T06:00:00Z'), timezone: 'America/Phoenix', name: 'Fake Name', dob: '1900-01-01' });
-  assert.equal(text.split('\n').length, 4); assert.match(text, /Dec 1, 2026/); assert.doesNotMatch(text, /Fake Name|1900/);
+  assert.equal(text.split('\n').length, 4); assert.match(text, /12\/01\/2026/); assert.doesNotMatch(text, /Fake Name|1900/);
 });
 test('alert defaults and settings are validated without accepting forged recipients/thresholds', () => {
   assert.equal(rules.DEFAULT_ALERT_SETTINGS.threshold, 7);

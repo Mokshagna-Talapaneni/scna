@@ -1,17 +1,11 @@
 import { withAdmin, ALL_ADMIN_ROLES } from "@/lib/admin-access";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
-import { getAdminSessionFromCookies, getAdminSessionFromRequestHeaders } from "@/lib/auth";
 import { CodeStatus } from "@prisma/client";
 
-async function ensureAdmin(req: NextRequest) {
-  const session = getAdminSessionFromCookies(req.cookies) || getAdminSessionFromRequestHeaders(req.headers);
-  if (!session) throw new Error("unauthorized");
-}
 
 async function handleGET(req: NextRequest) {
   try {
-    await ensureAdmin(req);
     const { searchParams } = new URL(req.url);
     const patientId = searchParams.get("patientId");
 
@@ -108,7 +102,6 @@ async function handleGET(req: NextRequest) {
 
 async function handlePOST(req: NextRequest) {
   try {
-    await ensureAdmin(req);
     const body = await req.json().catch(() => ({}));
     const patientId = typeof body.patientId === "string" ? body.patientId.trim() : "";
     const codesText = typeof body.codesText === "string" ? body.codesText : "";

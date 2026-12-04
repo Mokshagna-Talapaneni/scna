@@ -1513,3 +1513,8 @@ html, body, button, input, select, textarea {
 .survey-radio-card:has(input:checked) { border-color: var(--action); background: var(--tint-blue); }
 .survey-radio-card input { width: 22px; height: 22px; flex-shrink: 0; accent-color: var(--action); }
 .study-survey button:disabled { cursor: not-allowed; opacity: 1; background: var(--tint-gray); color: var(--text-muted); }
+
+.dob-select { border: 0; padding: 0; margin: 1rem 0; }
+.dob-select-row { display: flex; flex-wrap: wrap; gap: 1rem; }
+.dob-select-row label { display: grid; gap: .4rem; flex: 1; min-width: 100px; }
+.dob-select select { min-height: 48px; padding: .7rem; font-size: 18px; border: 1px solid var(--border); border-radius: 12px; }

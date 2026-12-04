@@ -1,136 +1,40 @@
-import { formatStudyTime, studyDateKey } from "@/lib/study-time";
-import { getStudyTimezone } from "@/lib/patientCode";
-import { requireAdminPage } from "@/lib/admin-access";
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { requireAdminPage } from "@/lib/admin-access";
 import { prisma } from "@/lib/db";
-import { ActivityType, CodeStatus } from "@prisma/client";
-
-type PageProps = {
-  params: Promise<{ id: string }>;
-};
-
-function formatName(first?: string | null, last?: string | null) {
-  return [first, last].filter(Boolean).join(" ") || "Unnamed patient";
-}
-
-function formatDate(date?: Date | null) {
-  if (!date) return "—";
-  return date.toISOString().slice(0, 10);
-}
-
-function buildCalendar(activities: { createdAt: Date; type: ActivityType }[], timezone: string, days = 30) {
-  const today = new Date(`${studyDateKey(new Date(), timezone)}T00:00:00Z`);
-  const list: { date: Date; items: ActivityType[] }[] = [];
-  for (let i = 0; i < days; i++) {
-    const d = new Date(today);
-    d.setUTCDate(today.getUTCDate() - i);
-    const key = d.toISOString().slice(0, 10);
-    const items = activities
-      .filter((a) => studyDateKey(a.createdAt, timezone) === key)
-      .map((a) => a.type);
-    list.push({ date: d, items });
-  }
-  return list;
-}
-
-export default async function PatientDetailPage({ params }: PageProps) {
-  const resolved = await Promise.resolve(params);
-  const id = resolved?.id;
+import { getStudyTimezone } from "@/lib/patientCode";
+import { formatStudyTime, formatCalendarDate } from "@/lib/study-time";
+export default async function PatientHistory({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ cursor?: string }> }) {
+  const { id } = await params;
   await requireAdminPage(`/admin/users/${id}`);
-  if (!id) {
-    notFound();
-  }
-  const patient = await prisma.patient.findUnique({
-    where: { id },
-    include: {
-      codes: { select: { status: true } },
-      codeAssignments: { select: { preTreatmentSurvey: { select: { kssScore: true } }, surveyResponses: { select: { painScore: true, itchingScore: true, headacheScore: true, fatigueScore: true, dizzinessScore: true, burningScore: true }, take: 1, orderBy: { createdAt: "desc" } }, sessionStartedAt: true, stimulationStartedAt: true, sessionCompletedAt: true, assignedFor: true, code: { select: { code: true } } }, orderBy: { assignedFor: "desc" }, take: 20 },
-      activities: { select: { createdAt: true, type: true }, orderBy: { createdAt: "desc" }, take: 200 },
-    },
-  });
-
-  if (!patient) {
-    return (
-      <div className="admin-panel">
-        <div className="breadcrumb">
-          <Link href="/admin/users">← Back to Patients</Link>
-        </div>
-        <h1 className="page-title">Patient not found</h1>
-      </div>
-    );
-  }
-
-  const counts = {
-    available: patient.codes.filter((c) => c.status === CodeStatus.AVAILABLE).length,
-    assigned: patient.codes.filter((c) => c.status === CodeStatus.ASSIGNED).length,
-    used: patient.codes.filter((c) => c.status === CodeStatus.USED).length,
-    inactive: patient.codes.filter((c) => c.status === CodeStatus.INACTIVE).length,
-    total: patient.codes.length,
-  };
-
+  const patient = await prisma.patient.findUnique({ where: { id }, select: { patientId: true, firstName: true, lastName: true, dob: true, status: true } });
+  if (!patient) notFound();
   const timezone = await getStudyTimezone();
-  const calendar = buildCalendar(patient.activities, timezone);
-
-  return (
-    <div className="admin-panel">
-      <div className="breadcrumb">
-        <Link href="/admin/users">← Back to Patients</Link>
-      </div>
-      <h1 className="page-title">Patient Detail</h1>
-      <p className="page-subtitle">{patient.patientId} · {formatName(patient.firstName, patient.lastName)}</p>
-
-      <section>
-        <h3 className="section-title">Profile</h3>
-        <div className="stacked-form">
-          <div>Status: {patient.status}</div>
-          <div>DOB: {formatDate(patient.dob)}</div>
-          <div>Last login: {formatStudyTime(patient.lastLoginAt, timezone)}</div>
-          <div>Codes: {counts.available} available / {counts.total} total</div>
-        </div>
-      </section>
-
-      <section>
-        <h3 className="section-title">Assignment History (latest 20)</h3>
-        <div className="table-wrapper">
-          <table className="simple-table">
-            <thead>
-              <tr>
-                <th>Session started</th><th>Stimulation started</th><th>Completed</th><th>KSS</th><th>Survey scores</th>
-                <th>Code</th>
-              </tr>
-            </thead>
-            <tbody>
-              {patient.codeAssignments.map((a, idx) => (
-                <tr key={idx}>
-                  <td>{formatStudyTime(a.sessionStartedAt, timezone)}</td><td>{formatStudyTime(a.stimulationStartedAt, timezone)}</td><td>{formatStudyTime(a.sessionCompletedAt, timezone)}</td><td>{a.preTreatmentSurvey?.kssScore ?? "—"}</td><td>{a.surveyResponses[0] ? Object.entries(a.surveyResponses[0]).map(([key, value]) => `${key.replace("Score", "")}: ${value ?? "—"}`).join("; ") : "—"}</td>
-                  <td>{a.code.code}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </section>
-
-      <section>
-        <h3 className="section-title">Activity (last 30 days)</h3>
-        <div className="calendar-grid">
-          {calendar.map((day) => (
-            <div
-              key={day.date.toISOString()}
-              className={`calendar-cell ${day.items.length ? "calendar-cell-active" : ""}`}
-              title={day.items.join(", ") || "No activity"}
-            >
-              <div className="calendar-date">{day.date.getUTCDate()}</div>
-              <div className="calendar-tags">
-                {day.items.map((t, i) => (
-                  <span key={i} className="calendar-tag">{t}</span>
-                ))}
-              </div>
-            </div>
-          ))}
-        </div>
-      </section>
-    </div>
-  );
+  const { cursor } = await searchParams;
+  const sessions = await prisma.codeAssignment.findMany({ where: { patientId: id }, orderBy: [{ assignedAt: "desc" }, { id: "desc" }], take: 20,
+    ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+    include: { preTreatmentSurvey: true, code: { select: { code: true } },
+      surveyResponses: { select: { painScore: true, itchingScore: true, headacheScore: true, fatigueScore: true, dizzinessScore: true, burningScore: true,
+        otherEffect1Label: true, otherEffect1Score: true, otherEffect2Label: true, otherEffect2Score: true, otherEffect3Label: true, otherEffect3Score: true }, orderBy: { createdAt: "asc" } },
+      recordings: { select: { id: true, status: true, sessionStartedAt: true, failureReason: true }, orderBy: { createdAt: "asc" } },
+      chatLogs: { select: { id: true, role: true, content: true, createdAt: true }, orderBy: { createdAt: "asc" } },
+      adverseEventAlerts: { select: { id: true, item: true, score: true, status: true, deliveryStatus: true, occurredAt: true, acknowledgedAt: true, acknowledgedBy: true, resolvedAt: true, resolvedBy: true, acknowledgementNotes: true, resolutionNotes: true }, orderBy: { occurredAt: "asc" } },
+    } });
+  return <div className="admin-stack"><div className="admin-panel"><h1>Patient history · {patient.patientId}</h1>
+    <p>{[patient.firstName, patient.lastName].filter(Boolean).join(" ")} · DOB {formatCalendarDate(patient.dob)} · {patient.status}</p>
+    <Link href={`/admin/codes/${id}`}>Manage patient and codes</Link><p>Times shown in {timezone}.</p>
+  </div>{!sessions.length && <p>No sessions yet.</p>}
+    {sessions.map((session) => <article key={session.id} className="admin-panel">
+      <h2>Session · {formatStudyTime(session.sessionStartedAt, timezone)}</h2><p>Code: {session.code.code} · {session.status}</p>
+      <dl><dt>Started</dt><dd>{formatStudyTime(session.sessionStartedAt, timezone)}</dd><dt>Stimulation</dt><dd>{formatStudyTime(session.stimulationStartedAt, timezone)}</dd><dt>Completed</dt><dd>{formatStudyTime(session.sessionCompletedAt, timezone)}</dd><dt>KSS</dt><dd>{session.preTreatmentSurvey?.kssScore ?? "—"}</dd></dl>
+      <h3>Survey scores</h3>{session.surveyResponses.length ? session.surveyResponses.map((survey, index) => <dl key={index}>{Object.entries(survey).map(([key, value]) => <div key={key}><dt>{key.replace(/([A-Z])/g, " $1")}</dt><dd>{value ?? "—"}</dd></div>)}</dl>) : <p>No survey submitted.</p>}
+      <h3>Recordings</h3>{session.recordings.map((recording) => <p key={recording.id}>{formatStudyTime(recording.sessionStartedAt, timezone)} · {recording.status} {recording.failureReason}
+        {recording.status === "UPLOADED" && <> · <Link href={`/admin/recordings/${recording.id}`}>Play recording</Link> · <a href={`/api/admin/recordings/${recording.id}/download`}>Download</a></>}</p>)}
+      <details><summary>Chats ({session.chatLogs.length})</summary>{session.chatLogs.map((chat) => <p key={chat.id}>{formatStudyTime(chat.createdAt, timezone)} · {chat.role}: {chat.content}</p>)}</details>
+      <h3>Alerts</h3>{session.adverseEventAlerts.map((alert) => <div key={alert.id}><p>{alert.status === "RESOLVED" ? "✓" : "⚠"} {alert.item}: {alert.score} · {alert.status} · Email {alert.deliveryStatus} · {formatStudyTime(alert.occurredAt, timezone)}</p>
+        {alert.acknowledgedAt && <p>Acknowledged: {alert.acknowledgedBy} · {formatStudyTime(alert.acknowledgedAt, timezone)} · {alert.acknowledgementNotes}</p>}
+        {alert.resolvedAt && <p>Resolved: {alert.resolvedBy} · {formatStudyTime(alert.resolvedAt, timezone)} · {alert.resolutionNotes}</p>}</div>)}
+    </article>)}
+    {sessions.length === 20 && <Link href={`/admin/users/${id}?cursor=${sessions[19].id}`}>Older sessions</Link>}
+  </div>;
 }

@@ -1,3 +1,4 @@
+import { formatStudyTime } from "./study-time";
 import type { validatePostSurvey } from "./survey-validation";
 export const DEFAULT_ALERT_SETTINGS = { threshold: 7, recipients: ["clee33@arizona.edu", "mokshatalapaneni@arizona.edu"] };
 export type AlertPayload = {
@@ -24,5 +25,5 @@ export function validateAlertSettings(value: unknown) {
   return { threshold: input.threshold, recipients: [...new Set((input.recipients as string[]).map((email) => email.trim().toLowerCase()))] };
 }
 export function alertEmailText(alert: { patientIdentifier: string; item: string; score: number; occurredAt: Date; timezone: string }) {
-  return `Patient ID: ${alert.patientIdentifier}\nItem: ${alert.item}\nScore: ${alert.score}\nTime: ${new Intl.DateTimeFormat("en-US", { timeZone: alert.timezone, dateStyle: "medium", timeStyle: "long" }).format(alert.occurredAt)}`;
+  return `Patient ID: ${alert.patientIdentifier}\nItem: ${alert.item}\nScore: ${alert.score}\nTime: ${formatStudyTime(alert.occurredAt, alert.timezone)}`;
 }

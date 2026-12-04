@@ -2,16 +2,10 @@ import { withAdmin, ALL_ADMIN_ROLES } from "@/lib/admin-access";
 import { NextRequest, NextResponse } from "next/server";
 import bcrypt from "bcryptjs";
 import { prisma } from "@/lib/db";
-import { getAdminSessionFromCookies, getAdminSessionFromRequestHeaders } from "@/lib/auth";
 
-async function ensureAdmin(req: NextRequest) {
-  const session = getAdminSessionFromCookies(req.cookies) || getAdminSessionFromRequestHeaders(req.headers);
-  if (!session) throw new Error("unauthorized");
-}
 
 async function handlePOST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
-    await ensureAdmin(req);
     const { id } = await params;
     const body = await req.json().catch(() => ({}));
     if (typeof body?.pin !== "string" || !/^[0-9]{4}$/.test(body.pin)) return NextResponse.json({ error: "PIN must be 4 digits" }, { status: 400 });

@@ -1,9 +1,9 @@
-# Neuromodulation Treatment Assistant
+# Sleep & Circadian Neuromodulation Assistant
 
 Patient-facing neuromodulation instruction portal with an admin console, session logging, and a safety-first RAG chatbot over admin-managed study materials.
 
 ## What it does
-- Patient portal: login, consent, camera preview, step-by-step instructions, session survey, and exit checklist.
+- Patient portal: login, consent, camera preview, step-by-step instructions, before/after-treatment surveys, and exit checklist.
 - Admin portal: manage patients and codes, review activity, surveys, recordings, chat logs, contact settings, and knowledge sources.
 - Chatbot: OpenAI chat completions with retrieval from approved study materials (RAG).
 - Video recording: browser MediaRecorder uploads to Vercel Blob and links to admin review.
@@ -12,9 +12,9 @@ Patient-facing neuromodulation instruction portal with an admin console, session
 
 ### Patient flow
 - `/` -> `/login`
-- `/login` -> `/consent` -> `/video-recording-start` -> `/instructions` -> `/survey` -> `/exit`
+- `/login` -> `/consent` -> `/video-recording-start` -> `/before-treatment-survey` -> `/instructions` -> `/survey` -> `/exit`
 - `/resources` hosts static FAQ and study info.
-- Chat widget uses `/api/chat/rag` and is hidden on `/admin/*` routes.
+- Chat widget uses `/api/chat/rag` and is hidden on `/login`, `/exit`, and `/admin/*` routes.
 
 ### Admin flow
 - `/admin/login` -> `/admin`
@@ -33,12 +33,13 @@ Patient-facing neuromodulation instruction portal with an admin console, session
 5. Start the app:
    - `npm run dev`
 
-## Auth and local defaults
-- Patient login: Patient ID + 4-digit PIN.
-- Admin login: `/admin/login`.
-- Local seed defaults:
-  - Patient: ID `patient001`, PIN from the explicitly configured local `SEED_PATIENT_PIN`
-  - Admin: email `admin@example.com`, password `adminpass` (override with `SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD`)
+## Authentication and local setup
+
+- Patient login: Patient ID + Date of Birth + 4-digit PIN. Dates are entered with Month, Day, Year selects. Names cannot be used to log in.
+- Patient failed-attempt budgets: 10 per ID or 30 per IP within 15 minutes. Admin budgets: 10 failures per email or IP. Successful credentials do not count. No lockout/unlock workflow exists.
+- Admin login: `/admin/login`. Provision an administrator explicitly with `node prisma/create-admin.js`, using configured `INIT_ADMIN_EMAIL` and `INIT_ADMIN_PASSWORD`. Public login never provisions accounts.
+- Local fake-data seed requires `SEED_ADMIN_EMAIL`, `SEED_ADMIN_PASSWORD`, and `SEED_PATIENT_PIN`; no default passwords. Production seeding is blocked.
+- In production, the IRB consent placeholders block continuing until approved text and versions are configured. Do not substitute invented study text.
 
 ## Chatbot (RAG)
 - Endpoint: `POST /api/chat/rag`
@@ -76,7 +77,8 @@ Patient-facing neuromodulation instruction portal with an admin console, session
 - Activity timeline lives at `/admin/activity`.
 
 ## Environment variables
-- `POSTGRES_URL` (required)
+- `DATABASE_URL` (direct PostgreSQL connection for migrations)
+- `DATABASE_URL_POOLED` (application PostgreSQL connection)
 - `AUTH_SECRET` (required)
 - `OPENAI_API_KEY` (required)
 - `CHAT_MODEL` (optional)
@@ -84,4 +86,13 @@ Patient-facing neuromodulation instruction portal with an admin console, session
 - `BLOB_READ_WRITE_TOKEN` (required for recordings)
 - `RESEND_API_KEY`, `RESEND_FROM_EMAIL` (required for contact email)
 - `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER` (required for SMS)
-- `INIT_ADMIN_EMAIL`, `INIT_ADMIN_PASSWORD` (optional: creates first admin on boot)
+- `CRON_SECRET` (required for authenticated alert cron calls)
+- `INIT_ADMIN_EMAIL`, `INIT_ADMIN_PASSWORD` (explicit admin provisioning command only)
+
+## Display and alert processing
+
+Displayed dates use MM/DD/YYYY. Times use 12-hour hours/minutes with AM/PM in StudySettings.timezone (America/Phoenix). Date-only DOB values retain their calendar day; API values remain YYYY-MM-DD/ISO timestamps.
+
+`vercel.json` schedules `/api/cron/alerts` every ten minutes. Vercel supplies `Authorization: Bearer <CRON_SECRET>`. The cron and the ADMIN retry action share the same pending-survey and failed/pending email processing. Set the secret through deployment configuration, never source control. The deployment plan must support sub-daily cron schedules.
+
+Patient history is `/admin/users/[id]`. Both staff roles can edit first name, last name and DOB, reset PINs, and change active status. Account administration and destructive operations remain ADMIN-only.

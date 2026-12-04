@@ -57,6 +57,7 @@ export function withAdmin<C>(
       if (exporting && (action !== "VIEW" || !["csv", "txt"].includes(exporting))) {
         return NextResponse.json({ error: "Invalid export" }, { status: 400 });
       }
+      const shouldAudit = request.method !== "GET" || !!exporting || ["STREAM", "DOWNLOAD"].includes(action);
       const operation = exporting ? "EXPORT" : action;
       // IDs are useful audit targets; never store free-text searches or request bodies.
       const ids = ["patientId", "sessionId"].map((key) => url.searchParams.get(key)).filter(Boolean);
@@ -65,7 +66,7 @@ export function withAdmin<C>(
         const body = await request.clone().json().catch(() => null);
         if (typeof body?.patientId === "string") target += `:${body.patientId.slice(0, 100)}`;
       }
-      await audit(actor, `${operation}_REQUESTED`, target);
+      if (shouldAudit) await audit(actor, `${operation}_REQUESTED`, target);
 
       let response = await handler(request, context);
       if (response.ok && request.method !== "GET" && response.headers.get("content-type")?.includes("application/json")) {
@@ -74,7 +75,7 @@ export function withAdmin<C>(
         if (typeof id === "string") target += `:${id.slice(0, 100)}`;
       }
       if (response.ok && exporting) response = await exportResponse(response, exporting);
-      await audit(actor, response.ok ? operation : `${operation}_FAILED`, target);
+      if (shouldAudit) await audit(actor, response.ok ? operation : `${operation}_FAILED`, target);
       response.headers.set("Cache-Control", "private, no-store");
       response.headers.set("X-Content-Type-Options", "nosniff");
       return response;
@@ -87,4 +88,9 @@ export function withAdmin<C>(
       return NextResponse.json({ error: "Unable to complete request." }, { status: 500 });
     }
   };
+}
+
+export async function requireAdminLayout(roles: readonly AdminRole[] = ALL_ADMIN_ROLES) {
+  try { return await requireRole(roles); }
+  catch (error) { if (error instanceof AccessError) redirect(error.status === 401 ? "/admin/login" : "/admin"); throw error; }
 }

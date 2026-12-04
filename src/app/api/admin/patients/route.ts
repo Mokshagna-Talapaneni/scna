@@ -1,24 +1,16 @@
+import { validDob } from "@/lib/dob";
+import { getStudyTimezone } from "@/lib/patientCode";
 import { createPatientWithId } from "@/lib/patient-id";
 import { withAdmin, ALL_ADMIN_ROLES } from "@/lib/admin-access";
 import { NextRequest, NextResponse } from "next/server";
 import bcrypt from "bcryptjs";
 import { prisma } from "@/lib/db";
-import { getAdminSessionFromCookies, getAdminSessionFromRequestHeaders } from "@/lib/auth";
 import { parseDate, requirePin, requireString } from "@/lib/validation";
 
-async function ensureAdmin(req: NextRequest) {
-  const session =
-    getAdminSessionFromCookies(req.cookies) ||
-    getAdminSessionFromRequestHeaders(req.headers);
-  if (!session) {
-    throw new Error("unauthorized");
-  }
-}
 
 
-async function handleGET(req: NextRequest) {
+async function handleGET() {
   try {
-    await ensureAdmin(req);
     const patients = await prisma.patient.findMany({
       orderBy: { createdAt: "desc" },
       select: {
@@ -45,10 +37,10 @@ async function handleGET(req: NextRequest) {
 
 async function handlePOST(req: NextRequest) {
   try {
-    await ensureAdmin(req);
     const body = await req.json().catch(() => ({}));
     const firstName = requireString(body.firstName, "First name");
     const lastName = requireString(body.lastName, "Last name");
+    if (!validDob(body.dob, await getStudyTimezone())) return NextResponse.json({ error: "Invalid date of birth." }, { status: 400 });
     const dob = parseDate(requireString(body.dob, "Date of birth"), "Date of birth");
     const pin = requirePin(requireString(body.pin, "PIN"));
 

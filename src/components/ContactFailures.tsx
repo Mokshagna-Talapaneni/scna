@@ -1,9 +1,7 @@
-import { requireAdminPage } from "@/lib/admin-access";
 import { prisma } from "@/lib/db";
 import { getStudyTimezone } from "@/lib/patientCode";
 import { formatStudyTime } from "@/lib/study-time";
 export async function ContactFailures() {
-  await requireAdminPage("/admin/contact-delivery-failures");
   const messages = await prisma.contactMessage.findMany({ where: { OR: [{ deliveredEmail: false }, { deliveredSms: false }] },
     orderBy: { createdAt: "desc" }, take: 25, include: { patient: { select: { patientId: true } } } });
   const timezone = await getStudyTimezone();
