@@ -33,7 +33,11 @@ export default function VideoRecordingStartPage() {
     finally { setSaving(false); }
   };
   return <div className="video-start-root"><h1 className="page-title">Video Recording Check</h1>
-    <p>{VIDEO_CONSENT_TEXT}</p>
+        <div className="video-start-consent">
+      {VIDEO_CONSENT_TEXT.trim().split("\n").filter((line) => line.trim()).map((line, i) => (
+        <p key={i}>{line.trim()}</p>
+      ))}
+    </div>
     <div className="video-start-buttons">
       <button className="btn btn-outline" aria-pressed={choice === true} onClick={() => setChoice(true)}>Yes</button>
       <button className="btn btn-outline" aria-pressed={choice === false} onClick={() => setChoice(false)}>No</button>
