@@ -23,3 +23,12 @@ If you choose "No", the preview will stop, and you may continue without video.
 
 export const CONSENT_VERSION = "presession-v1-2026-12";
 export const VIDEO_CONSENT_VERSION = "video-presession-v1-2026-12";
+
+// Safety guard: blocks the patient flow if placeholder text ever ships.
+export const CONSENT_CONFIGURATION_ERROR =
+  "Consent text is not configured. Please contact the study team.";
+
+export function consentNotConfigured(): boolean {
+  const hasPlaceholder = (text: string) => !text.trim() || /\[[^\]]*\]/.test(text);
+  return hasPlaceholder(CONSENT_TEXT) || hasPlaceholder(VIDEO_CONSENT_TEXT);
+}
