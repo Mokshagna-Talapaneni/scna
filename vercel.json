@@ -1,3 +1,10 @@
 {
-  "crons": [{ "path": "/api/cron/alerts", "schedule": "*/10 * * * *" }]
+  "$schema": "https://vercel.sh",
+  "schedules": {
+    "alerts-cron": {
+      "schedule": "*/15 * * * *",
+      "path": "/api/cron/alerts",
+      "requestMethod": "GET"
+    }
+  }
 }
