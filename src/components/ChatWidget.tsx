@@ -17,7 +17,7 @@ export default function ChatWidget() {
   const [isSending, setIsSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  if (pathname?.startsWith("/admin")) return null;
+  if (pathname === "/login" || pathname === "/exit" || pathname?.startsWith("/admin")) return null;
 
   const toggleOpen = () => {
     setIsOpen((prev) => !prev);
@@ -55,6 +55,7 @@ export default function ChatWidget() {
         }),
       });
 
+      if (res.status === 401) { setError("Please sign in to use the assistant."); return; }
       if (!res.ok) {
         const data = await res.json().catch(() => null);
         throw new Error(data?.error || "Request failed");

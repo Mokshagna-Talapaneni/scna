@@ -83,7 +83,7 @@ export default async function AdminDashboardPage() {
                   <tr key={patient.id}>
                     <td>{patient.patientId}</td>
                     <td>{formatName(patient.firstName, patient.lastName)}</td>
-                    <td>{available}</td>
+                    <td>{available} {patient.status === "ACTIVE" && available === 0 && <span className="chip chip-warning">⚠ No available codes</span>}</td>
                     <td>{patient.status}</td>
                   </tr>
                 ))}

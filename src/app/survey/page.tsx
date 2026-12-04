@@ -35,6 +35,7 @@ export default function SurveyPage() {
     }}>
       <div className={`survey-field ${painMissing ? "survey-unanswered" : ""}`}>
         <h2 className="form-label">Part 1: Numeric Rating Scale</h2>
+        {/* TODO: confirm knee pain wording with PI; preserve validated wording until approved. */}
         <label htmlFor="painScore">What is your average knee pain over the past 24 hours (0-100; 0 = no pain, 100 = worst pain imaginable)?</label>
         <input id="painScore" name="painScore" type="number" min={0} max={100} step={1} required className="form-input" value={answers.painScore ?? ""} onChange={(e) => set("painScore", e.target.value)} aria-describedby={painMissing ? "pain-hint" : undefined} />
         {painMissing && <p id="pain-hint" className="survey-hint">Required — enter a whole number from 0 to 100.</p>}

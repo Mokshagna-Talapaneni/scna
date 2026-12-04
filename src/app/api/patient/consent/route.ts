@@ -2,11 +2,12 @@ import { NextRequest, NextResponse } from "next/server";
 import { requirePatient, patientError, PatientAccessError } from "@/lib/patient-access";
 import { prisma } from "@/lib/db";
 import { lockPatient } from "@/lib/patientCode";
-import { CONSENT_VERSION, VIDEO_CONSENT_VERSION } from "@/lib/consent";
+import { CONSENT_VERSION, VIDEO_CONSENT_VERSION, consentNotConfigured, CONSENT_CONFIGURATION_ERROR } from "@/lib/consent";
 import { readJsonLimited } from "@/lib/request-body";
 export async function POST(req: NextRequest) {
   try {
     const { session } = await requirePatient(req);
+    if (consentNotConfigured()) throw new PatientAccessError(503, CONSENT_CONFIGURATION_ERROR);
     const body = await readJsonLimited(req, 1024) as { kind?: string; choice?: boolean };
     if (!body || !["STUDY", "VIDEO"].includes(body.kind ?? "") || typeof body.choice !== "boolean") throw new PatientAccessError(400, "Select a consent choice.");
     const kind = body.kind as "STUDY" | "VIDEO";

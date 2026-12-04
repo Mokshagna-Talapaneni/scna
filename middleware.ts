@@ -7,7 +7,7 @@ export async function middleware(request: NextRequest) {
   const isAdminRoute = pathname.startsWith("/admin");
   const isAdminApi = pathname.startsWith("/api/admin");
   const isAdminLogin = pathname.startsWith("/admin/login");
-  const isAdminLoginApi = pathname === "/api/admin/login";
+  const isAdminLoginApi = pathname === "/api/admin/login" || pathname === "/api/admin/logout";
 
   if ((isAdminRoute && !isAdminLogin) || (isAdminApi && !isAdminLoginApi)) {
     const token = request.cookies.get(ADMIN_SESSION_COOKIE)?.value;

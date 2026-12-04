@@ -10,7 +10,7 @@ exports.load = function load(entry, overrides = {}) {
     const base = name.startsWith("@/") ? path.join(root, "src", name.slice(2))
       : name.startsWith(".") ? path.resolve(path.dirname(parent), name) : null;
     if (!base) return null;
-    return fs.existsSync(base + ".ts") ? base + ".ts" : base;
+    return fs.existsSync(base + ".ts") ? base + ".ts" : fs.existsSync(base + ".tsx") ? base + ".tsx" : base;
   };
   const mocks = new Map(Object.entries(overrides).map(([key, value]) => [key.startsWith("src/") ? path.join(root, key) : key, value]));
   function read(file) {
@@ -19,7 +19,7 @@ exports.load = function load(entry, overrides = {}) {
     const mod = { exports: {} };
     cache.set(file, mod);
     const source = ts.transpileModule(fs.readFileSync(file, "utf8"), {
-      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
+      compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
       fileName: file,
     }).outputText;
     const localRequire = (name) => {

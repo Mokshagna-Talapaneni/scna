@@ -1,3 +1,4 @@
+import { consentNotConfigured, CONSENT_CONFIGURATION_ERROR } from "./consent";
 import { NextRequest, NextResponse } from "next/server";
 import { getPatientSession, getPatientSessionFromCookies, clearPatientSession } from "./auth";
 import { prisma } from "./db";
@@ -17,7 +18,9 @@ export async function patientContext(session: PatientSessionPayload | null, allo
   return { session, assignment };
 }
 export async function requirePatient(req: NextRequest, allowCompleted = false) {
-  return patientContext(getPatientSessionFromCookies(req.cookies), allowCompleted);
+  const context = await patientContext(getPatientSessionFromCookies(req.cookies), allowCompleted);
+  if (consentNotConfigured() && !["/api/patient/consent", "/api/patient/contact", "/api/patient/session"].includes(req.nextUrl.pathname)) throw new PatientAccessError(503, CONSENT_CONFIGURATION_ERROR);
+  return context;
 }
 export function patientError(error: unknown) {
   const response = NextResponse.json({ error: error instanceof PatientAccessError ? error.message : "Unable to save. Please try again." },
@@ -30,6 +33,7 @@ export async function requirePatientPage(stage: "consent" | "camera" | "before" 
   try { context = await patientContext(await getPatientSession()); }
   catch (error) { if (error instanceof PatientAccessError) redirect("/login"); throw error; }
   const { assignment } = context;
+  if (consentNotConfigured() && !["consent", "camera", "resources"].includes(stage)) redirect("/consent");
   if (stage !== "consent" && stage !== "resources" && !assignment.consents.some((c) => c.kind === "STUDY" && c.choice)) redirect("/consent");
   if (["before", "instructions", "survey"].includes(stage) && !assignment.consents.some((c) => c.kind === "VIDEO")) redirect("/video-recording-start");
   if (["instructions", "survey"].includes(stage) && !assignment.preTreatmentSurvey) redirect("/before-treatment-survey");

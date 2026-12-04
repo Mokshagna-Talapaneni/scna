@@ -1,5 +1,6 @@
 "use client";
 
+import { DateOfBirthSelect } from "@/components/DateOfBirthSelect";
 import { useRouter } from "next/navigation";
 import { useForm } from "react-hook-form";
 import { useState } from "react";
@@ -12,6 +13,7 @@ type LoginFormValues = {
 export default function LoginPage() {
   const router = useRouter();
   const { register, handleSubmit } = useForm<LoginFormValues>();
+  const [dob, setDob] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -24,6 +26,7 @@ export default function LoginPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           patientId: data.patientId,
+          dob,
           pin: data.pin,
         }),
       });
@@ -46,7 +49,7 @@ export default function LoginPage() {
       <h1 className="page-title">Patient Information</h1>
 
       <p className="page-subtitle">
-        Enter your Patient ID and 4-digit PIN. If you are unsure, contact the study team.
+        Enter your Patient ID, date of birth, and 4-digit PIN. If you are unsure, contact the study team.
       </p>
 
       <form onSubmit={handleSubmit(onSubmit)}>
@@ -63,13 +66,14 @@ export default function LoginPage() {
         </div>
 
 
+        <DateOfBirthSelect value={dob} onChange={setDob} />
         <div className="form-field">
           <label className="form-label" htmlFor="pin">
             4-digit PIN
           </label>
           <input
             id="pin"
-            type="password" autoComplete="off"
+            type="password" autoComplete="one-time-code"
             className="form-input"
             placeholder="Enter your 4-digit PIN"
             inputMode="numeric"

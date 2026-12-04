@@ -13,7 +13,7 @@
 ### Patient-facing pages
 - `/` redirects to `/login`.
 - `/login` (Patient Information)
-  - Patient enters Patient ID + 4-digit PIN.
+  - Patient enters Patient ID + Date of Birth + 4-digit PIN.
   - POST `/api/patient/login` sets patient session cookie and assigns today's code.
   - On success, navigates to `/consent`.
 - `/consent`
@@ -94,7 +94,7 @@ flowchart TD
 ```
 
 ## Authentication
-- Patients authenticate via Patient ID + 4-digit PIN.
+- Patients authenticate via Patient ID + Date of Birth + 4-digit PIN.
 - Patient session cookie is set server-side after login; all patient APIs read it.
 - Admin routes are protected by session cookies and middleware checks.
 - Admin accounts are created via `/admin/admins` (or seeded/INIT_* on first run).

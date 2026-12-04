@@ -126,7 +126,7 @@ export default async function AdminDashboardPage() {
                   <tr key={`low-${patient.id}`}>
                     <td>Low codes</td>
                     <td>{formatName(patient.firstName, patient.lastName)} ({patient.patientId})</td>
-                    <td>{available} available</td>
+                    <td>{available} available {patient.status === "ACTIVE" && available === 0 && <span className="chip chip-warning">⚠ No available codes</span>}</td>
                   </tr>
                 ))}
                 {inactive.map((p) => (

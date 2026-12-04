@@ -15,7 +15,7 @@ export async function POST(req: NextRequest) {
     const { emailSent, smsSent } = await deliverContact(settings?.studyEmail ?? "", settings?.studyPhone ?? "", session.patientId, body.message.trim());
     await prisma.contactMessage.update({ where: { id: record.id }, data: { deliveredEmail: emailSent, deliveredSms: smsSent,
       emailError: emailSent ? null : "Email was not accepted by the provider.", smsError: smsSent ? null : "SMS was not accepted by the provider." } });
-    return NextResponse.json({ ok: emailSent || smsSent, email: emailSent ? "sent" : "failed", sms: smsSent ? "sent" : "failed",
+    return NextResponse.json({ ok: emailSent || smsSent, phone: settings?.studyPhone ?? null, email: emailSent ? "sent" : "failed", sms: smsSent ? "sent" : "failed",
       ...(!emailSent && !smsSent ? { error: "Neither email nor SMS was sent. Please try again." } : {}) }, { status: emailSent || smsSent ? 200 : 502 });
   } catch (error) { return patientError(error); }
 }

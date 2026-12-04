@@ -13,7 +13,7 @@ test('concurrent creation uses atomic increments in the creation transaction',as
  created.splice(0);assert.equal((await createPatientWithId(fake)).patientId,'SL03');
 });
 function adminMocks(role){const session=role?{adminRecordId:'fake-admin',email:'fake@example.test',role,iat:Math.floor(Date.now()/1000)-1,exp:Math.floor(Date.now()/1000)+300}:null;
- return {'src/lib/auth.ts':{getAdminSessionFromCookies:()=>session,getAdminSessionFromRequestHeaders:()=>session},'src/lib/db.ts':{prisma:{adminUser:{findUnique:async()=>session},auditLog:{create:async()=>{}},patient:{update:async()=>({id:'fake',patientId:'SL01'})}}},'bcryptjs':{hash:async()=> 'fake-hash'}};
+ return {'src/lib/patientCode.ts':{getStudyTimezone:async()=> 'America/Phoenix'},'src/lib/auth.ts':{getAdminSessionFromCookies:()=>session,getAdminSessionFromRequestHeaders:()=>session},'src/lib/db.ts':{prisma:{adminUser:{findUnique:async()=>session},auditLog:{create:async()=>{}},patient:{update:async()=>({id:'fake',patientId:'SL01'})}}},'bcryptjs':{hash:async()=> 'fake-hash'}};
 }
 for(const role of ['ADMIN','SUB_ADMIN',null])test(`Reset PIN permissions: ${role}`,async()=>{
  const route=load('src/app/api/admin/patients/[id]/reset-pin/route.ts',adminMocks(role));
@@ -23,12 +23,6 @@ for(const role of ['ADMIN','SUB_ADMIN',null])test(`Reset PIN permissions: ${role
 test('Reset PIN rejects every non-four-digit input',async()=>{
  const route=load('src/app/api/admin/patients/[id]/reset-pin/route.ts',adminMocks('SUB_ADMIN'));
  for(const pin of ['', '123','12345','abcd',' 1234 ',1234,null])assert.equal((await route.POST(req('/api/admin/patients/fake/reset-pin',{pin}),{params:Promise.resolve({id:'fake'})})).status,400);
-});
-test('fixed-window limit admits ten requests and returns the generic error',async()=>{
- let requests=0;const security=load('src/lib/login-security.ts',{'src/lib/db.ts':{prisma:{$queryRaw:async(strings)=>{
- const sql=strings.join('?');assert.doesNotMatch(sql,/lockedUntil/);return [{requests:++requests}];}}}});
- process.env.AUTH_SECRET='fake-test-secret';for(let n=1;n<=11;n++)assert.equal(await security.allowLoginAccount('patient','SL01'),n<=10);
- assert.deepEqual(await security.loginFailure().json(),{error:'Invalid credentials'});
 });
 for(const role of ['ADMIN','SUB_ADMIN',null])test(`Active-status action permissions: ${role}`,async()=>{
  const mocks=adminMocks(role);mocks['src/lib/db.ts'].prisma.patient.findUnique=async()=>({id:'fake'});

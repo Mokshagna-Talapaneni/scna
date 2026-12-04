@@ -2,16 +2,10 @@ import { withAdmin } from "@/lib/admin-access";
 import { NextRequest, NextResponse } from "next/server";
 import bcrypt from "bcryptjs";
 import { prisma } from "@/lib/db";
-import { getAdminSessionFromCookies, getAdminSessionFromRequestHeaders } from "@/lib/auth";
 
-async function ensureAdmin(req: NextRequest) {
-  const session = getAdminSessionFromCookies(req.cookies) || getAdminSessionFromRequestHeaders(req.headers);
-  if (!session) throw new Error("unauthorized");
-}
 
-async function handleGET(req: NextRequest) {
+async function handleGET() {
   try {
-    await ensureAdmin(req);
     const admins = await prisma.adminUser.findMany({
       orderBy: { createdAt: "desc" },
       select: { id: true, email: true, role: true, name: true, createdAt: true, updatedAt: true },
@@ -27,7 +21,6 @@ async function handleGET(req: NextRequest) {
 
 async function handlePOST(req: NextRequest) {
   try {
-    await ensureAdmin(req);
     const body = await req.json().catch(() => ({}));
     const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
     const password = typeof body.password === "string" ? body.password : "";

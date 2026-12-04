@@ -1,25 +1,22 @@
-import { withAdmin } from "@/lib/admin-access";
+import { validDob } from "@/lib/dob";
+import { getStudyTimezone } from "@/lib/patientCode";
+import { withAdmin, ALL_ADMIN_ROLES } from "@/lib/admin-access";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
-import { getAdminSessionFromCookies, getAdminSessionFromRequestHeaders } from "@/lib/auth";
-import { parseDate, requireString } from "@/lib/validation";
+import { requireString } from "@/lib/validation";
 import { PatientStatus } from "@prisma/client";
 
-async function ensureAdmin(req: NextRequest) {
-  const session = getAdminSessionFromCookies(req.cookies) || getAdminSessionFromRequestHeaders(req.headers);
-  if (!session) throw new Error("unauthorized");
-}
 
 async function handlePATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
-    await ensureAdmin(req);
     const { id: patientId } = await params;
     const body = await req.json().catch(() => ({}));
+    if (!body || Object.keys(body).some((key) => !["firstName", "lastName", "dob"].includes(key))) return NextResponse.json({ error: "Only name and date of birth can be edited here." }, { status: 400 });
     const data: Record<string, string | Date | PatientStatus> = {};
 
     if (body.firstName !== undefined) data.firstName = requireString(body.firstName, "First name");
     if (body.lastName !== undefined) data.lastName = requireString(body.lastName, "Last name");
-    if (body.dob !== undefined) data.dob = parseDate(requireString(body.dob, "Date of birth"), "Date of birth");
+    if (body.dob !== undefined) { if (!validDob(body.dob, await getStudyTimezone())) return NextResponse.json({ error: "Invalid date of birth." }, { status: 400 }); data.dob = new Date(body.dob); }
     if (body.status !== undefined) return NextResponse.json({ error: "Use the patient status action." }, { status: 400 });
 
     const updated = await prisma.patient.update({
@@ -56,4 +53,4 @@ async function handlePATCH(req: NextRequest, { params }: { params: Promise<{ id:
   }
 }
 
-export const PATCH = withAdmin(["ADMIN"], "EDIT", handlePATCH);
+export const PATCH = withAdmin(ALL_ADMIN_ROLES, "EDIT", handlePATCH);

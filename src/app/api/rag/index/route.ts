@@ -1,19 +1,10 @@
 import { withAdmin } from "@/lib/admin-access";
 import { NextRequest, NextResponse } from "next/server";
-import { getAdminSessionFromCookies, getAdminSessionFromRequestHeaders } from "@/lib/auth";
 import { indexDocuments } from "@/lib/rag";
 
-async function ensureAdmin(req: NextRequest) {
-  const session =
-    getAdminSessionFromCookies(req.cookies) || getAdminSessionFromRequestHeaders(req.headers);
-  if (!session) {
-    throw new Error("unauthorized");
-  }
-}
 
 async function handlePOST(req: NextRequest) {
   try {
-    await ensureAdmin(req);
     const body = await req.json().catch(() => ({}));
     const documentIds = Array.isArray(body?.documentIds) ? body.documentIds : undefined;
     const includeDisabled = Boolean(body?.includeDisabled);

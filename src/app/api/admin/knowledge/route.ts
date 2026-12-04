@@ -2,15 +2,7 @@ import { withAdmin } from "@/lib/admin-access";
 import { NextRequest, NextResponse } from "next/server";
 import { DocumentSourceType } from "@prisma/client";
 import { prisma } from "@/lib/db";
-import { getAdminSessionFromCookies, getAdminSessionFromRequestHeaders } from "@/lib/auth";
 
-async function ensureAdmin(req: NextRequest) {
-  const session =
-    getAdminSessionFromCookies(req.cookies) || getAdminSessionFromRequestHeaders(req.headers);
-  if (!session) {
-    throw new Error("unauthorized");
-  }
-}
 
 function normalizeSourceType(value?: string | null) {
   if (!value) return DocumentSourceType.TEXT;
@@ -22,7 +14,6 @@ function normalizeSourceType(value?: string | null) {
 
 async function handleGET(req: NextRequest) {
   try {
-    await ensureAdmin(req);
     const { searchParams } = new URL(req.url);
     const enabledParam = searchParams.get("enabled");
     const where =
@@ -47,7 +38,6 @@ async function handleGET(req: NextRequest) {
 
 async function handlePOST(req: NextRequest) {
   try {
-    await ensureAdmin(req);
     const body = await req.json().catch(() => ({}));
     const id = typeof body?.id === "string" ? body.id : undefined;
     const title = (body?.title ?? "").trim();

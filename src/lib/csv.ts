@@ -1,3 +1,4 @@
+import { formatStudyTime, formatCalendarDate } from "./study-time";
 import { getStudyTimezone } from "./patientCode";
 
 export function csvCell(value: unknown): string {
@@ -17,9 +18,8 @@ function flatten(value: Record<string, unknown>, timezone: string, prefix = ""):
     const path = prefix ? `${prefix}.${key}` : key;
     if (item && typeof item === "object" && !Array.isArray(item)) Object.assign(result, flatten(item as Record<string, unknown>, timezone, path));
     else if (typeof item === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(item) && key !== "dob" && key !== "assignedFor") {
-      result[path] = new Intl.DateTimeFormat("en-US", { timeZone: timezone,
-        dateStyle: "short", timeStyle: "long" }).format(new Date(item));
-    } else if (typeof item === "string" && (key === "dob" || key === "assignedFor")) result[path] = item.slice(0, 10);
+      result[path] = formatStudyTime(item, timezone);
+    } else if (typeof item === "string" && (key === "dob" || key === "assignedFor")) result[path] = formatCalendarDate(item);
     else result[path] = Array.isArray(item) ? JSON.stringify(item) : item;
   }
   return result;
