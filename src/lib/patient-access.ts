@@ -1,3 +1,4 @@
+import { patientResumePath } from "./patient-progress";
 import { consentNotConfigured, CONSENT_CONFIGURATION_ERROR } from "./consent";
 import { NextRequest, NextResponse } from "next/server";
 import { getPatientSession, getPatientSessionFromCookies, clearPatientSession } from "./auth";
@@ -37,8 +38,8 @@ export async function requirePatientPage(stage: "consent" | "camera" | "before" 
   if (stage !== "consent" && stage !== "resources" && !assignment.consents.some((c) => c.kind === "STUDY" && c.choice)) redirect("/consent");
   if (["before", "instructions", "survey"].includes(stage) && !assignment.consents.some((c) => c.kind === "VIDEO")) redirect("/video-recording-start");
   if (["instructions", "survey"].includes(stage) && !assignment.preTreatmentSurvey) redirect("/before-treatment-survey");
-  if (stage === "before" && assignment.preTreatmentSurvey) redirect("/instructions");
-  if (stage === "survey" && !assignment.stimulationStartedAt) redirect("/instructions");
+  if ((stage === "consent" && assignment.consents.some((c) => c.kind === "STUDY" && c.choice)) || (stage === "camera" && assignment.consents.some((c) => c.kind === "VIDEO")) || (stage === "before" && assignment.preTreatmentSurvey) || (stage === "instructions" && assignment.instructionsCompletedAt)) redirect(patientResumePath(assignment));
+  if (stage === "survey" && (!assignment.stimulationStartedAt || !assignment.instructionsCompletedAt)) redirect("/instructions");
   if (stage === "instructions") await prisma.codeAssignment.updateMany({ where: { id: assignment.id, status: "ACTIVE", sessionStartedAt: null }, data: { sessionStartedAt: new Date() } });
   return context;
 

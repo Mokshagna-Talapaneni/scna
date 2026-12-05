@@ -96,3 +96,15 @@ Displayed dates use MM/DD/YYYY. Times use 12-hour hours/minutes with AM/PM in St
 `vercel.json` schedules `/api/cron/alerts` every ten minutes. Vercel supplies `Authorization: Bearer <CRON_SECRET>`. The cron and the ADMIN retry action share the same pending-survey and failed/pending email processing. Set the secret through deployment configuration, never source control. The deployment plan must support sub-daily cron schedules.
 
 Patient history is `/admin/users/[id]`. Both staff roles can edit first name, last name and DOB, reset PINs, and change active status. Account administration and destructive operations remain ADMIN-only.
+
+## Phase 4 interface and session continuity
+
+The participant UI uses the Poppins/navy/teal design system, a sticky session-progress header, persistent study-team contact, high-contrast preference and an offline banner. Camera, survey, instructions and exit routes retain their existing URLs. Consent and validated survey text are unchanged.
+
+The admin workspace includes role-aware navigation, Patient ID search, summary cards, recent sessions, alert inbox and patient timelines. Patient history shows adherence against **explicit ADMIN-entered planned dates**, not an assumed daily schedule. No planned dates means expected/missed counts are unknown, not zero adherence.
+
+Apply `20261204120000_phase4_experience` before serving this version. It adds instruction-step/completion metadata, a unique upload retry identifier and PlannedSession dates. Existing in-progress sessions have no saved instruction index from earlier versions; schedule the rollout between participant sessions rather than inferring a treatment step.
+
+Instruction navigation is saved server-side. Refresh returns to the saved step; completed survey answers are never loaded into an editable survey. Video uploads show progress and make up to three application-level attempts using one pending recording ID; explicit retry and continuation without a saved recording are available on failure. Browsers warn before leaving while a recording is unsaved. A forced tab/browser close can still discard unsaved in-memory video; instruction resume is not video-byte recovery.
+
+See [Phase 4 handoff](docs/phase-4-branding-redesign.md) for files, migration details, checks and fake-data manual testing.

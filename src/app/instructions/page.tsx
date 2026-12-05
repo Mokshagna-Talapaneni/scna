@@ -125,6 +125,8 @@ const STEPS: InstructionStep[] = [
 const START_STIM_INDEX = 9; // zero-based index: Step 10
 
 export default function InstructionsPage() {
+  const [progressLoaded, setProgressLoaded] = useState(false);
+  const [failedStep, setFailedStep] = useState<number | null>(null);
   const [currentStep, setCurrentStep] = useState(0);
   const router = useRouter();
   const [codeStatus, setCodeStatus] = useState<{
@@ -157,31 +159,44 @@ export default function InstructionsPage() {
   const isRecordingActive = recordingLatched && recordingAllowed;
 
   const enterStep = async (index: number) => {
-    if (index === START_STIM_INDEX) {
-      setSavingStep(true); setStepError(null);
-      try {
-        const response = await fetch("/api/patient/session", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ event: "STIMULATION" }) });
-        if (!response.ok) throw new Error((await response.json()).error || "Unable to save session progress.");
-      } catch (error) { setStepError((error as Error).message); return; }
-      finally { setSavingStep(false); }
-    }
-    setCurrentStep(index);
+    if (savingStep || finishing) return;
+    setSavingStep(true); setStepError(null); setFailedStep(index);
+    try {
+      const response = await fetch("/api/patient/session", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ event: "STEP", step: index }) });
+      if (!response.ok) throw new Error((await response.json()).error || "Unable to save session progress.");
+      setCurrentStep(index); setFailedStep(null);
+    } catch (error) { setStepError((error as Error).message); }
+    finally { setSavingStep(false); }
+  };
+  const finishInstructions = async () => {
+    setSavingStep(true); setStepError(null);
+    try {
+      const response = await fetch("/api/patient/session", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ event: "FINISH" }) });
+      if (!response.ok) throw new Error((await response.json()).error || "Unable to save session progress.");
+      router.replace("/survey");
+    } catch (error) { setStepError((error as Error).message); setFinishing(false); }
+    finally { setSavingStep(false); }
   };
   const goNext = async () => {
-    if (checking || savingStep || finishing) return;
+    if (checking || !progressLoaded || savingStep || finishing) return;
     if (!isLast) await enterStep(currentStep + 1);
-    else if (!recordingAllowed) router.replace("/survey");
+    else if (!recordingAllowed || !recordingLatched) await finishInstructions();
     else { setFinishing(true); setRecordingLatched(false); }
   };
-  useEffect(() => {
-    fetch("/api/patient/session", { cache: "no-store" }).then((response) => response.json()).then((session) => setRecordingAllowed(session.videoConsent === true)).catch(() => setRecordingAllowed(false));
-  }, []);
-
-  const goBack = () => {
-    if (!isFirst) {
-      setCurrentStep((prev) => prev - 1);
-    }
+  const loadProgress = async () => {
+    setStepError(null);
+    try {
+      const response = await fetch("/api/patient/session", { cache: "no-store" });
+      const session = await response.json();
+      if (!response.ok) throw new Error(session.error || "Unable to load session.");
+      if (session.resumePath !== "/instructions") { router.replace(session.resumePath || "/consent"); return; }
+      setCurrentStep(session.instructionStep ?? 0); setRecordingAllowed(session.videoConsent === true); setProgressLoaded(true);
+    } catch (error) { setStepError((error as Error).message); }
   };
+  useEffect(() => { void loadProgress(); /* Load server-owned progress once per page visit. */
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const goBack = () => { if (!isFirst) void enterStep(currentStep - 1); };
 
   const skipToStartStimulation = () => {
     void enterStep(START_STIM_INDEX);
@@ -312,12 +327,14 @@ export default function InstructionsPage() {
     );
   };
 
+  if (!progressLoaded) return <section className="instructions-panel"><h1>Instructions</h1>{stepError ? <><p role="alert">{stepError}</p><button onClick={loadProgress}>Retry</button></> : <p role="status">Loading your session…</p>}</section>;
+
   return (
     <div className="instructions-root">
       {contactResult && <p role="status">{contactResult}</p>}
       <div className="instructions-shell">
         <aside className="instructions-island">
-          <RecordingWidget active={isRecordingActive && !checking} preview={recordingAllowed && !checking} onFinished={() => { if (finishing) router.replace("/survey"); }} />
+          <RecordingWidget active={isRecordingActive && !checking} preview={recordingAllowed && !checking} onFinished={() => { if (finishing) void finishInstructions(); }} />
         </aside>
 
         <div className="instructions-panel">
@@ -342,7 +359,7 @@ export default function InstructionsPage() {
 
           <div className="instructions-header">
             <h1 className="page-title">tDCS Instructions</h1>
-            {stepError && <p role="alert">⚠ {stepError} <button onClick={() => enterStep(START_STIM_INDEX)}>Retry</button></p>}
+            {stepError && <p role="alert">⚠ {stepError} <button onClick={() => failedStep !== null ? enterStep(failedStep) : finishInstructions()}>Retry</button></p>}
             {finishing && <p role="status">Finishing the recording before opening the survey…</p>}
             <p className="step-header">
               Step {currentStep + 1} of {STEPS.length}
@@ -385,7 +402,7 @@ export default function InstructionsPage() {
             <button
               type="button"
               className="btn btn-outline"
-              disabled={isFirst}
+              disabled={isFirst || savingStep || finishing}
               onClick={goBack}
             >
               Back

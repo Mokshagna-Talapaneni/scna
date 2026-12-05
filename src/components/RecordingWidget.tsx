@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { upload } from "@vercel/blob/client";
 
-type RecordingStatus = "idle" | "starting" | "recording" | "stopping" | "uploading" | "complete" | "permission_denied" | "error";
+type RecordingStatus = "idle" | "starting" | "recording" | "stopping" | "uploading" | "complete" | "permission_denied" | "error" | "skipped";
 type ServerStatus = "PENDING" | "FAILED" | "PERMISSION_DENIED";
 
 type Props = {
@@ -14,8 +14,8 @@ type Props = {
 
 const MAX_RECORDING_BYTES = 300 * 1024 * 1024;
 async function sendRecording(status: ServerStatus, payload: {
-  startedAt: Date; endedAt: Date; durationSec?: number; failureReason?: string | null; recordingId?: string;
-}): Promise<{ recordingId: string; pathname: string } | null> {
+  startedAt: Date; endedAt: Date; durationSec?: number; failureReason?: string | null; recordingId?: string; uploadRequestId?: string;
+}): Promise<{ recordingId: string; pathname: string; ok?: boolean } | null> {
   try {
     const res = await fetch("/api/patient/recordings", {
       method: "POST", headers: { "Content-Type": "application/json" },
@@ -28,6 +28,15 @@ async function sendRecording(status: ServerStatus, payload: {
 export default function RecordingWidget({ active, preview = false, onFinished }: Props) {
   const finishedCallback = useRef(onFinished);
   useEffect(() => { finishedCallback.current = onFinished; }, [onFinished]);
+  const activeRef = useRef(active);
+  const notifiedRef = useRef(false);
+  useEffect(() => { activeRef.current = active; }, [active]);
+  const notifyFinished = () => { if (!activeRef.current && !notifiedRef.current) { notifiedRef.current = true; finishedCallback.current?.(); } };
+  const batchRef = useRef<{ blob: Blob; startedAt: Date; endedAt: Date; uploadRequestId: string; pending?: { recordingId: string; pathname: string } } | null>(null);
+  const uploadingRef = useRef(false);
+  const startingCaptureRef = useRef(false);
+  const [uploadProgress, setUploadProgress] = useState(0);
+  const [attemptNumber, setAttemptNumber] = useState(1);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
@@ -89,60 +98,72 @@ export default function RecordingWidget({ active, preview = false, onFinished }:
     }
   };
 
-  const uploadBlob = async (blobParts: Blob[], startedAt: Date, endedAt: Date) => {
-    const shouldUpdateUi = !tearingDownRef.current;
-    if (!blobParts.length) {
-      await sendRecording("FAILED", {
-        startedAt,
-        endedAt,
-        durationSec: 0,
-        failureReason: "No video chunks were captured.",
-      });
-      if (shouldUpdateUi) {
-        setStatus("error");
-        setMessage("Camera started, but nothing was recorded.");
-      }
-      return;
-    }
-
-    const videoBlob = new Blob(blobParts, { type: "video/webm" });
-    const durationSec = Math.max(1, Math.round((endedAt.getTime() - startedAt.getTime()) / 1000));
-    if (shouldUpdateUi) {
-      setStatus("uploading");
-      setMessage("Uploading recording securely...");
-    }
-
-    let pending: { recordingId: string; pathname: string } | null = null;
+  const confirmed = async (id: string) => {
+    const response = await fetch(`/api/patient/recordings?id=${encodeURIComponent(id)}`, { cache: "no-store" });
+    if (!response.ok) return false;
+    return (await response.json()).status === "UPLOADED";
+  };
+  const uploadBatch = async () => {
+    const batch = batchRef.current;
+    if (!batch || uploadingRef.current) return;
+    uploadingRef.current = true; setStatus("uploading"); setUploadProgress(0);
     try {
-      if (videoBlob.size > MAX_RECORDING_BYTES) throw new Error("Recording exceeds the upload size limit.");
-      pending = await sendRecording("PENDING", { startedAt, endedAt, durationSec });
-      if (!pending) throw new Error("Unable to prepare recording upload.");
-      await upload(pending.pathname, videoBlob, {
-        access: "private", contentType: "video/webm", multipart: true,
-        handleUploadUrl: "/api/patient/recordings/upload",
-      });
-    } catch (err) {
-      await sendRecording("FAILED", { startedAt, endedAt, durationSec,
-        recordingId: pending?.recordingId, failureReason: (err as Error).message });
-      if (shouldUpdateUi) { setStatus("error"); setMessage("Upload did not finish. Please contact the study team."); }
-      return;
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        setAttemptNumber(attempt); setMessage(attempt === 1 ? "Uploading recording securely…" : `Retrying upload (${attempt} of 3)…`);
+        try {
+          if (batch.blob.size > MAX_RECORDING_BYTES) throw new Error("Recording exceeds the upload size limit.");
+          if (!batch.pending) {
+            const pending = await sendRecording("PENDING", { startedAt: batch.startedAt, endedAt: batch.endedAt, uploadRequestId: batch.uploadRequestId });
+            if (!pending) throw new Error("Unable to prepare upload.");
+            batch.pending = pending;
+          }
+          if (!await confirmed(batch.pending.recordingId)) {
+            await upload(batch.pending.pathname, batch.blob, { access: "private", contentType: "video/webm", multipart: true,
+              handleUploadUrl: "/api/patient/recordings/upload", onUploadProgress: ({ percentage }) => setUploadProgress(Math.round(percentage)),
+            });
+          }
+          setUploadProgress(100); setMessage("Upload sent. Waiting for secure confirmation…");
+          for (let poll = 0; poll < 12; poll++) {
+            if (await confirmed(batch.pending.recordingId)) {
+              batchRef.current = null; setStatus("complete"); setMessage("Recording saved. You can continue."); notifyFinished(); return;
+            }
+            await new Promise((resolve) => setTimeout(resolve, 1500));
+          }
+        } catch { /* Reuse this recording ID and pathname; never enable overwrite. */ }
+        if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, attempt * 2000));
+      }
+      // The signed callback may still arrive. Keep the pending record and the in-memory
+      // video for manual retry; only explicit abandonment marks it failed.
+      setStatus("error"); setMessage("The recording could not be confirmed. You can retry, or continue without a saved recording.");
+    } finally { uploadingRef.current = false; }
+  };
+  const uploadBlob = async (blobParts: Blob[], startedAt: Date, endedAt: Date) => {
+    if (!blobParts.length) {
+      await sendRecording("FAILED", { startedAt, endedAt, failureReason: "No video chunks were captured." });
+      setStatus("error"); setMessage("No recording was captured. You can continue without a recording."); return;
     }
-    // Only the signed server callback may mark a recording UPLOADED.
-    for (let attempt = 0; attempt < 20; attempt++) {
+    batchRef.current = { blob: new Blob(blobParts, { type: "video/webm" }), startedAt, endedAt, uploadRequestId: crypto.randomUUID() };
+    await uploadBatch();
+  };
+  const continueWithoutRecording = async () => {
+    const batch = batchRef.current;
+    if (batch && !batch.pending) {
+      const pending = await sendRecording("PENDING", { startedAt: batch.startedAt, endedAt: batch.endedAt, uploadRequestId: batch.uploadRequestId });
+      if (!pending) { setMessage("Unable to save recording status. Reconnect and try again."); return; }
+      batch.pending = pending;
+    }
+    if (batch?.pending) {
       try {
-        const response = await fetch(`/api/patient/recordings?id=${encodeURIComponent(pending.recordingId)}`, { cache: "no-store" });
-        const result = await response.json();
-        if (response.ok && result.status === "UPLOADED") {
-          if (shouldUpdateUi) { setStatus("complete"); setMessage("Recording saved. You can continue."); }
-          return;
-        }
-      } catch { /* The completion callback may still be pending. */ }
-      await new Promise((resolve) => setTimeout(resolve, 1500));
+        if (await confirmed(batch.pending.recordingId)) { batchRef.current = null; setStatus("complete"); setMessage("Recording saved."); notifyFinished(); return; }
+      } catch { /* The failure report and FINISH call still require server access. */ }
+      const result = await sendRecording("FAILED", { startedAt: batch.startedAt, endedAt: batch.endedAt,
+        recordingId: batch.pending.recordingId, failureReason: "Participant continued after unsuccessful upload confirmation." });
+      if (!result || result.ok === false) {
+        try { if (await confirmed(batch.pending.recordingId)) { batchRef.current = null; setStatus("complete"); setMessage("Recording saved."); notifyFinished(); return; } } catch {}
+        setMessage("Unable to save recording status. Reconnect and try again."); return;
+      }
     }
-    if (shouldUpdateUi) {
-      setStatus("error");
-      setMessage("Upload sent; confirmation is still pending. Please contact the study team if it does not appear.");
-    }
+    batchRef.current = null; setStatus("skipped"); setMessage("Recording not saved."); notifyFinished();
   };
 
   const stopRecording = () => {
@@ -156,7 +177,7 @@ export default function RecordingWidget({ active, preview = false, onFinished }:
   };
 
   const startRecording = async () => {
-    if (status === "recording" || status === "starting" || status === "uploading") {
+    if (startingCaptureRef.current || status === "recording" || status === "starting" || status === "uploading") {
       return;
     }
     if (!navigator?.mediaDevices?.getUserMedia) {
@@ -164,10 +185,17 @@ export default function RecordingWidget({ active, preview = false, onFinished }:
       setMessage("Camera is not available on this device.");
       return;
     }
+    startingCaptureRef.current = true;
     setStatus("starting");
     setMessage(null);
     try {
       const stream = await ensureStream();
+      if (tearingDownRef.current || !activeRef.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        if (!tearingDownRef.current) { setStatus("skipped"); setMessage("Recording did not start."); notifyFinished(); }
+        return;
+      }
+
       streamRef.current = stream;
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
@@ -187,12 +215,13 @@ export default function RecordingWidget({ active, preview = false, onFinished }:
       recorder.onstop = () => {
         cleanupStream();
         const endTime = new Date();
-        void uploadBlob(chunksRef.current, startedAt, endTime).finally(() => finishedCallback.current?.());
+        void uploadBlob(chunksRef.current, startedAt, endTime);
       };
       recorder.start(1000);
       setStatus("recording");
       //setMessage("Recording ON. A preview is shown above.");
     } catch (err) {
+      cleanupStream();
       const now = new Date();
       const errorName = (err as DOMException)?.name;
       const reason = (err as Error)?.message || "Unable to start camera.";
@@ -205,14 +234,14 @@ export default function RecordingWidget({ active, preview = false, onFinished }:
         durationSec: 0,
         failureReason: reason,
       });
-    }
+    } finally { startingCaptureRef.current = false; }
   };
 
   useEffect(() => {
     if (active && status === "idle") {
       void startRecording();
     }
-    if (!active && ["complete", "error", "permission_denied"].includes(status)) finishedCallback.current?.();
+    if (!active && ["complete", "skipped", "permission_denied"].includes(status)) notifyFinished();
     if (!active && (status === "recording" || status === "starting")) {
       stopRecording();
     }
@@ -227,6 +256,7 @@ export default function RecordingWidget({ active, preview = false, onFinished }:
   }, [active, preview, status]);
 
   useEffect(() => {
+    tearingDownRef.current = false;
     return () => {
       tearingDownRef.current = true;
       if (recorderRef.current && recorderRef.current.state === "recording") {
@@ -236,6 +266,18 @@ export default function RecordingWidget({ active, preview = false, onFinished }:
     };
   }, []);
 
+  useEffect(() => {
+    const needsWarning = status === "uploading" || status === "recording" || (status === "error" && !!batchRef.current);
+    if (!needsWarning) return;
+    const beforeUnload = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
+    const linkClick = (event: MouseEvent) => {
+      const link = (event.target as Element)?.closest?.("a[href]");
+      if (link && !window.confirm("Your recording has not finished saving. Leaving may interrupt it. Leave this page?")) { event.preventDefault(); event.stopPropagation(); }
+    };
+    window.addEventListener("beforeunload", beforeUnload); document.addEventListener("click", linkClick, true);
+    return () => { window.removeEventListener("beforeunload", beforeUnload); document.removeEventListener("click", linkClick, true); };
+  }, [status]);
+
   const badgeClass =
     status === "recording" || status === "uploading" || status === "stopping"
       ? "recording-badge-on"
@@ -243,14 +285,7 @@ export default function RecordingWidget({ active, preview = false, onFinished }:
         ? "recording-badge-off"
         : "recording-badge-idle";
 
-  const label =
-    status === "recording" || status === "uploading" || status === "stopping"
-      ? "Recording ON"
-      : status === "permission_denied"
-        ? "Camera unavailable"
-        : status === "complete"
-          ? "Recording saved"
-          : status === "error" ? "Recording needs attention" : "Recording pending";
+  const label = status === "uploading" ? "Uploading recording" : status === "stopping" ? "Finishing recording" : status === "recording" ? "Recording on" : status === "permission_denied" ? "Camera unavailable" : status === "complete" ? "Recording saved" : status === "error" ? "Recording needs attention" : status === "skipped" ? "Recording not saved" : "Recording pending";
 
   return (
     <div className="recording-widget">
@@ -260,7 +295,7 @@ export default function RecordingWidget({ active, preview = false, onFinished }:
         <div>
           <div className="recording-label">{label}</div>
           <div className="recording-subtext">
-            {status === "uploading" ? "Finishing and uploading..." : "Uploads after your session ends."}
+            {status === "uploading" ? "Finishing and uploading..." : "Uploads when you finish the instructions."}
           </div>
         </div>
       </div>
@@ -271,7 +306,9 @@ export default function RecordingWidget({ active, preview = false, onFinished }:
         </div>
       )}
 
-      {message && <div className="recording-message">{message}</div>}
+{status === "uploading" && <><progress value={uploadProgress} max={100} aria-label="Recording upload progress" /><p role="status">{uploadProgress}% · Attempt {attemptNumber} of 3</p></>}
+      {message && <div className="recording-message" role={status === "error" ? "alert" : "status"}>{message}</div>}
+      {status === "error" && <div className="button-row">{batchRef.current && <button type="button" onClick={() => void uploadBatch()}>Retry upload</button>}<button type="button" onClick={() => void continueWithoutRecording()}>Continue without a saved recording</button></div>}
     </div>
   );
 }

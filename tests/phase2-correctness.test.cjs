@@ -21,7 +21,7 @@ test('optional effects require both fields and preserve intentional zero', () =>
 function completionFixture(fail = false) {
   let survey = null; let completes = 0; const events = [];
   const assignment = { id: 'fake-session', patientId: 'fake-patient', status: 'ACTIVE', preTreatmentSurvey: { kssScore: 4 }, codeId: 'fake-code', sessionCompletedAt: null,
-    sessionStartedAt: new Date(), stimulationStartedAt: new Date(), consents: [{ kind: 'STUDY', choice: true }] };
+    instructionsCompletedAt: new Date(), sessionStartedAt: new Date(), stimulationStartedAt: new Date(), consents: [{ kind: 'STUDY', choice: true }] };
   const tx = {
     alertSettings: { findUnique: async () => null }, studySettings: { findFirst: async () => null },
     $executeRaw: async () => events.push('lock'),

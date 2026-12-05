@@ -8,9 +8,9 @@ export default async function AdminProtectedLayout({ children }: { children: Rea
   const session = await requireAdminLayout();
   const timezone = await getStudyTimezone();
   return <AdminSessionProvider role={session.role} timezone={timezone}>
-    <div className="admin-shell"><div className="admin-shell-inner">
+    <div className="admin-shell">
       <AdminLogoutBar email={session.email} role={session.role} />
-      {children}
-    </div></div>
+      <div className="admin-content">{children}</div>
+    </div>
   </AdminSessionProvider>;
 }

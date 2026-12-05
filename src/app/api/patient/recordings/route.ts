@@ -14,6 +14,8 @@ export async function POST(req: NextRequest) {
         !["PENDING", "FAILED", "PERMISSION_DENIED"].includes(String(body.status))) {
       return NextResponse.json({ error: "Invalid recording request." }, { status: 400 });
     }
+    const uploadRequestId = typeof body.uploadRequestId === "string" ? body.uploadRequestId : null;
+    if (body.status === "PENDING" && (!uploadRequestId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(uploadRequestId))) return NextResponse.json({ error: "Invalid upload request ID." }, { status: 400 });
     const status = body.status as "PENDING" | "FAILED" | "PERMISSION_DENIED";
     const failureReason = typeof body.failureReason === "string" ? body.failureReason.slice(0, 500) : null;
     if (body.recordingId !== undefined) {
@@ -33,13 +35,17 @@ export async function POST(req: NextRequest) {
         endedAt.getTime() > Date.now() + 60_000 || endedAt.getTime() - startedAt.getTime() > 24 * 60 * 60 * 1000) {
       return NextResponse.json({ error: "Invalid recording time." }, { status: 400 });
     }
-    const recording = await prisma.videoRecording.create({ data: {
+    const data = {
       patientId: session.patientRecordId, codeAssignmentId: assignment.id,
       sessionStartedAt: startedAt, sessionEndedAt: endedAt,
       durationSec: Math.round((endedAt.getTime() - startedAt.getTime()) / 1000), status, failureReason,
-    } });
+    };
+    const recording = status === "PENDING" && uploadRequestId
+      ? await prisma.videoRecording.upsert({ where: { uploadRequestId }, create: { ...data, uploadRequestId }, update: {} })
+      : await prisma.videoRecording.create({ data });
+    if (recording.patientId !== session.patientRecordId || recording.codeAssignmentId !== assignment.id) return NextResponse.json({ error: "Recording not found." }, { status: 404 });
     if (status !== "PENDING") await prisma.patientActivity.create({ data: { patientId: session.patientRecordId, type: "RECORDING_FAILED", note: `Recording ${recording.id}: ${status}` } });
-    return NextResponse.json({ ok: true, recordingId: recording.id, pathname: recordingPath(recording.id), status },
+    return NextResponse.json({ ok: true, recordingId: recording.id, pathname: recordingPath(recording.id), status: recording.status },
       { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) { return patientError(error); }
 }

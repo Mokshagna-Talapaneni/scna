@@ -31,7 +31,7 @@ setSaving(true); setError(null);
         to agree.
       </p>
 
-      <div className="scroll-box">
+      <div className="scroll-box" tabIndex={0} aria-label="Consent information">
         {CONSENT_TEXT.split("\n").map((line, idx) =>
           line.trim() ? (
             <p key={idx} style={{ marginBottom: "0.5rem", fontSize: "1.05rem" }}>

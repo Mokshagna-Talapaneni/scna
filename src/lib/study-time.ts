@@ -21,3 +21,24 @@ export function formatCalendarDate(value: string | Date | null | undefined) {
   const [year, month, day] = key.split("-");
   return `${month}/${day}/${year}`;
 }
+
+export function calendarDayInstant(key: string, timezone: string) {
+  const target = Date.parse(`${key}T00:00:00Z`);
+  if (!Number.isFinite(target)) throw new Error("Invalid study date");
+  let guess = target;
+  const formatter = new Intl.DateTimeFormat("en-US", { timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const parts = formatter.formatToParts(new Date(guess));
+    const n = (type: string) => Number(parts.find((part) => part.type === type)?.value);
+    const local = Date.UTC(n("year"), n("month") - 1, n("day"), n("hour"), n("minute"), n("second"));
+    const delta = target - local;
+    if (!delta) break;
+    guess += delta;
+  }
+  return new Date(guess);
+}
+export function studyDayRange(now: Date, timezone: string) {
+  const key = studyDateKey(now, timezone);
+  const next = new Date(Date.parse(`${key}T00:00:00Z`) + 86400000).toISOString().slice(0, 10);
+  return { gte: calendarDayInstant(key, timezone), lt: calendarDayInstant(next, timezone) };
+}

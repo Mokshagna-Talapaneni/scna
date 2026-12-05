@@ -66,7 +66,7 @@ test('Vercel patient IP key ignores spoofed x-forwarded-for',()=>{
  const old=process.env.VERCEL;process.env.VERCEL='1';try{const {patientLoginKeys}=load('src/lib/patient-login-attempts.ts',{'src/lib/db.ts':{prisma:{}}});const keys=patientLoginKeys(new NextRequest('https://example.test',{headers:{'x-forwarded-for':'192.0.2.99','x-vercel-forwarded-for':'192.0.2.1, 192.0.2.2'}}),'sl01');assert.deepEqual(keys,['id:SL01','ip:192.0.2.1']);}finally{if(old===undefined)delete process.env.VERCEL;else process.env.VERCEL=old;}
 });
 test('production consent placeholders block continuation',()=>{
- const old=process.env.VERCEL_ENV;process.env.VERCEL_ENV='production';try{const consent=load('src/lib/consent.ts');assert.equal(consent.consentNotConfigured(),true);assert.equal(consent.CONSENT_CONFIGURATION_ERROR,'Consent text is not configured. Please contact the study team.');}finally{if(old===undefined)delete process.env.VERCEL_ENV;else process.env.VERCEL_ENV=old;}
+ const old=process.env.VERCEL_ENV;process.env.VERCEL_ENV='production';try{const consent=load('src/lib/consent.ts');const previous=consent.CONSENT_TEXT;consent.CONSENT_TEXT='[CONSENT TEXT FROM IRB]';assert.equal(consent.consentNotConfigured(),true);consent.CONSENT_TEXT=previous;assert.equal(consent.CONSENT_CONFIGURATION_ERROR,'Consent text is not configured. Please contact the study team.');}finally{if(old===undefined)delete process.env.VERCEL_ENV;else process.env.VERCEL_ENV=old;}
 });
 test('SUB_ADMIN may edit name/DOB but not arbitrary profile fields; mutation is audited',async()=>{
  const session={adminRecordId:'fake-admin',email:'fake@example.test',role:'SUB_ADMIN',iat:Math.floor(Date.now()/1000)-1,exp:Math.floor(Date.now()/1000)+300};const events=[];let updated;

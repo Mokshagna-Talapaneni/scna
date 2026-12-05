@@ -8,10 +8,10 @@ type AlertRow = {
   deliveryStatus: string; deliveryError: string | null; acknowledgedBy: string | null; acknowledgedAt: string | null;
   acknowledgementNotes: string | null; resolvedBy: string | null; resolvedAt: string | null; resolutionNotes: string | null;
 };
-export function AlertInbox() {
+export function AlertInbox({ initialAlerts = [], initialPending = 0 }: { initialAlerts?: AlertRow[]; initialPending?: number }) {
   const { role, timezone } = useAdminSession();
-  const [alerts, setAlerts] = useState<AlertRow[]>([]);
-  const [pending, setPending] = useState(0);
+  const [alerts, setAlerts] = useState<AlertRow[]>(initialAlerts);
+  const [pending, setPending] = useState(initialPending);
   const [filter, setFilter] = useState("OPEN");
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
