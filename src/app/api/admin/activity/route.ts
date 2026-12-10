@@ -1,3 +1,5 @@
+import { apiDateRange, filterDateError } from "@/lib/date-range";
+import { getStudyTimezone } from "@/lib/patientCode";
 import { withAdmin, ALL_ADMIN_ROLES } from "@/lib/admin-access";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
@@ -11,12 +13,11 @@ async function handleGET(req: NextRequest) {
     const end = searchParams.get("end");
     const limit = Math.min(parseInt(searchParams.get("limit") || "200", 10), 500);
 
-    const where: { patientId?: string; assignedFor?: { gte?: Date; lte?: Date } } = {};
+    const where: { patientId?: string; assignedFor?: { gte?: Date; lt?: Date } } = {};
     if (patientId) where.patientId = patientId;
-    if (start || end) {
-      where.assignedFor = {};
-      if (start) where.assignedFor.gte = new Date(start);
-      if (end) where.assignedFor.lte = new Date(end);
+if (start || end) {
+      if (filterDateError(start || "", end || "")) return NextResponse.json({ error: "Enter a valid date range with From on or before To." }, { status: 400 });
+      where.assignedFor = apiDateRange(start, end, await getStudyTimezone(), true);
     }
 
     const assignments = await prisma.codeAssignment.findMany({

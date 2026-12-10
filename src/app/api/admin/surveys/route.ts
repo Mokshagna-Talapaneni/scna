@@ -1,3 +1,5 @@
+import { apiDateRange, filterDateError } from "@/lib/date-range";
+import { getStudyTimezone } from "@/lib/patientCode";
 import { withAdmin, ALL_ADMIN_ROLES } from "@/lib/admin-access";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
@@ -11,14 +13,13 @@ async function handleGET(req: NextRequest) {
     const end = searchParams.get("end");
     const limit = Math.min(parseInt(searchParams.get("limit") || "500", 10), 1000);
 
-    const where: { codeAssignmentId?: string; patientId?: string; createdAt?: { gte?: Date; lte?: Date } } = {};
+    const where: { codeAssignmentId?: string; patientId?: string; createdAt?: { gte?: Date; lt?: Date } } = {};
     if (patientId) where.patientId = patientId;
     const sessionId = searchParams.get("sessionId");
     if (sessionId) where.codeAssignmentId = sessionId;
-    if (start || end) {
-      where.createdAt = {};
-      if (start) where.createdAt.gte = new Date(start);
-      if (end) where.createdAt.lte = new Date(end);
+if (start || end) {
+      if (filterDateError(start || "", end || "")) return NextResponse.json({ error: "Enter a valid date range with From on or before To." }, { status: 400 });
+      where.createdAt = apiDateRange(start, end, await getStudyTimezone(), false);
     }
 
     const surveys = await prisma.surveyResponse.findMany({

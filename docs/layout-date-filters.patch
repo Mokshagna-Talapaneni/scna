@@ -1,0 +1,727 @@
+diff --git a/src/app/globals.css b/src/app/globals.css
+--- a/src/app/globals.css
++++ b/src/app/globals.css
+@@ -240,3 +240,37 @@
+ }
+ @media(max-width: 800px) { .admin-sidebar:not(.is-open) { visibility: hidden; } .admin-sidebar.is-open { visibility: visible; } }
+ .chat-widget-container, .resource-dock, .chat-widget-input textarea, .chat-widget-mode { font-size: 1.125rem; }
++
++/* Keep Next/Image fill inside a real, bounded positioning context. */
++.instructions-shell > *, .instructions-layout > *, .instructions-panel, .instructions-image-wrapper { min-width: 0; }
++.instructions-layout { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); }
++.instructions-image-wrapper { width: 100%; }
++.instructions-image-frame { position: relative; width: 100%; aspect-ratio: 4 / 3; max-height: 480px; margin: 0 auto; }
++.instructions-image { object-fit: contain; }
++.instructions-text { overflow-wrap: anywhere; }
++.instructions-top-bar .pill-button { white-space: normal; text-align: center; }
++@media (max-width: 1150px) { .instructions-layout { grid-template-columns: minmax(0, 1fr); } .instructions-image-frame { max-width: 520px; } }
++@media (max-width: 800px) {
++  .instructions-shell { grid-template-columns: minmax(0, 1fr); }
++  .instructions-panel { grid-row: 1; }
++  .instructions-island { grid-row: 2; grid-template-columns: minmax(0, 1fr); }
++  .instructions-image-frame { max-height: 380px; }
++  .instructions-top-bar { justify-content: flex-start; }
++}
++/* Compact report filters. Patient DOB controls intentionally remain separate. */
++.compact-filter-bar { display: flex; flex-wrap: wrap; gap: 1rem; align-items: end; }
++.compact-filter-bar > .form-label { flex: 1 1 180px; min-width: 0; }
++.compact-filter-bar > .button-row { margin-top: 0; justify-content: flex-start; }
++.date-range-filter { flex: 2 1 360px; min-width: 0; margin: 0; padding: 0; border: 0; }
++.date-range-filter legend { margin-bottom: .35rem; font-size: .875rem; }
++.date-range-filter legend span { font-weight: 400; color: var(--text-muted); }
++.date-range-fields { display: flex; align-items: end; gap: .65rem; }
++.date-range-fields label { flex: 1 1 120px; min-width: 0; font-size: .875rem; }
++.date-range-fields input { min-width: 0; font-variant-numeric: tabular-nums; }
++.date-range-clear { flex: 0 0 auto; min-height: 48px; padding-inline: .8rem; font-size: .875rem; }
++.date-range-filter .form-error { margin: .5rem 0 0; font-size: .875rem; }
++@media(max-width: 480px) { .date-range-fields { flex-wrap: wrap; } .date-range-clear { min-height: 40px; } }
++@media(max-width: 800px) { .patient-progress li.current { min-width: 0; } .patient-progress li.current > span:last-child { min-width: 0; overflow-wrap: anywhere; } }
++/* Scroll wide tables inside their cards, not the entire dashboard. */
++.admin-stack > *, .metric-grid > *, .admin-grid-2col > *, .admin-nav-grid > * { min-width: 0; }
++.metric-card { overflow-wrap: anywhere; }
+diff --git a/src/app/instructions/page.tsx b/src/app/instructions/page.tsx
+--- a/src/app/instructions/page.tsx
++++ b/src/app/instructions/page.tsx
+@@ -1,127 +1,12 @@
+ "use client";
+ 
+ import { useRouter } from "next/navigation";
+-import Image from "next/image";
+-import { useEffect, useState, type ReactNode } from "react";
++import { InstructionStepContent } from "@/components/InstructionStepContent";
++import { INSTRUCTION_STEPS as STEPS } from "@/lib/instruction-steps";
++import { useEffect, useState } from "react";
+ import RecordingWidget from "@/components/RecordingWidget";
+ import { useRequirePatientSession } from "@/hooks/useRequirePatientSession";
+ 
+-type InstructionStep = {
+-  title: string;
+-  description?: string;
+-  bullets?: ReactNode[];
+-  image: string;
+-  imageAlt: string;
+-};
+-
+-const STEPS: InstructionStep[] = [
+-  {
+-    title: "Step 1: Open the SNAPpad",
+-    description: "Use the easy-tear tab to open the SNAPpad.",
+-    image: "/tdcs/step1_open_snappad.png",
+-    imageAlt: "Open the SNAPpad using the easy-tear tab.",
+-  },
+-  {
+-    title: "Step 2: Attach the SNAPpad to the tDCS cap",
+-    bullets: [
+-      "Take the tDCS cap out of the bag.",
+-      "Attach the sponge to the tDCS cap snap connector using the metal end of the sponge.",
+-      "There are 2 snap connectors on the cap, so 2 sponges will be used.",
+-    ],
+-    image: "/tdcs/step2_attach_snappad_cap.png",
+-    imageAlt: "Attach the SNAPpad sponges to the tDCS cap snap connectors.",
+-  },
+-  {
+-    title: "Step 3: Ensure the sponges are placed properly",
+-    bullets: [
+-      "Ensure the circular sponge retainers are matched with the circular holes in the tDCS cap.",
+-    ],
+-    image: "/tdcs/step3_sponges_placed.png",
+-    imageAlt: "Sponges aligned with circular retainers on the tDCS cap.",
+-  },
+-  {
+-    title: "Step 4: Wear the cap",
+-    bullets: [
+-      "Wear the strap on the back of your head.",
+-      "Each sponge should be located on its designated location (top of the head and front of the head).",
+-      "A white triangle next to the “front” sponge should be pointed down towards the nose.",
+-    ],
+-    image: "/tdcs/step4_wear_cap.png",
+-    imageAlt: "Participant wearing the tDCS cap in the correct position.",
+-  },
+-  {
+-    title: "Step 5: Connect the cap and tDCS remote",
+-    bullets: [
+-      "Connect the red wire into the red port.",
+-      "Connect the black wire into the black port.",
+-    ],
+-    image: "/tdcs/step5_connect_cap_remote.png",
+-    imageAlt: "Red and black wires connected from cap to tDCS remote.",
+-  },
+-  {
+-    title: "Step 6: Turn on the tDCS remote",
+-    bullets: [
+-      "Hold the power button for 5 seconds to turn on the tDCS remote.",
+-      "Press any key to get to the main menu.",
+-      "Choose option 1 for stimulation.",
+-    ],
+-    image: "/tdcs/step6_turn_on_remote.png",
+-    imageAlt: "Turning on the tDCS remote and selecting stimulation.",
+-  },
+-  {
+-    title: "Step 7: Check stimulation quality",
+-    bullets: [
+-      "The remote will now tell you the connection quality of the sponge with your head.",
+-      "There are 3 possible readings: poor, moderate, and good.",
+-      "Ensure the stimulation quality is either moderate or good to continue.",
+-      "Once it is either moderate or good, press the # key.",
+-    ],
+-    image: "/tdcs/step7_check_quality.png",
+-    imageAlt: "Remote showing stimulation connection quality.",
+-  },
+-  {
+-    title: "Step 8: What to do if connection quality is poor",
+-    bullets: [
+-      "If connection quality is poor, move hair from under the sponge out.",
+-      "This will increase the area of contact between the skin and sponge.",
+-    ],
+-    image: "/tdcs/step8_poor_quality_hair.png",
+-    imageAlt: "Adjusting hair under the sponge to improve connection quality.",
+-  },
+-  {
+-    title: "Step 9: Enter the unique DOS code",
+-    bullets: [
+-      "Today’s Code is automatically assigned to you.",
+-      "Enter the 6-digit code followed by the # key (e.g. 123456#).",
+-    ],
+-    image: "/tdcs/step9_enter_dos_code.png",
+-    imageAlt: "Entering a unique 6-digit DOS code on the remote.",
+-  },
+-  {
+-    title: "Step 10: Start the stimulation",
+-      bullets: [
+-        "A blue box should now appear. Press any key to continue.",
+-        "You should now see a 20-minute timer appear.",
+-        "This is how you know the stimulation is proceeding properly.",
+-        <strong key="contact-warning">
+-          If the stimulation suddenly stops, fails to operate, or if you are prompted to restart the session with a new
+-          code, please contact the study team immediately before proceeding.
+-        </strong>,
+-      ],
+-      image: "/tdcs/step10_start_stimulation.png",
+-      imageAlt: "Remote showing a 20-minute stimulation timer.",
+-    },
+-  {
+-    title: "Step 11: End the stimulation",
+-    bullets: [
+-      "A blue box will appear once the 20-minute timer counts down to 0.",
+-      "Press any button EXCEPT the power button to turn the remote off.",
+-    ],
+-    image: "/tdcs/step11_end_stimulation.png",
+-    imageAlt: "Screen showing that stimulation has ended.",
+-  },
+-];
+-
+ const START_STIM_INDEX = 9; // zero-based index: Step 10
+ 
+ export default function InstructionsPage() {
+@@ -366,38 +251,8 @@
+             </p>
+           </div>
+ 
+-          <div className="instructions-layout">
+-            <div className="instructions-text">
+-              <h2 className="step-title">{step.title}</h2>
+-
+-              {step.description && (
+-                <p className="step-body">{step.description}</p>
+-              )}
+-
+-              {step.bullets && (
+-                <ul className="step-list">
+-                  {step.bullets.map((item, i) => (
+-                    <li key={i}>{item}</li>
+-                  ))}
+-                </ul>
+-              )}
++          <InstructionStepContent step={step} codePanel={isTodayCodeStep ? renderTodayCodePanel() : undefined} />
+ 
+-              {isTodayCodeStep && renderTodayCodePanel()}
+-            </div>
+-
+-            <div className="instructions-image-wrapper">
+-              <div className="instructions-image-frame">
+-                <Image
+-                  src={step.image}
+-                  alt={step.imageAlt}
+-                  fill
+-                  sizes="(max-width: 768px) 100vw, 45vw"
+-                  className="instructions-image"
+-                />
+-              </div>
+-            </div>
+-          </div>
+-
+           <div className="button-row">
+             <button
+               type="button"
+diff --git a/src/lib/instruction-steps.tsx b/src/lib/instruction-steps.tsx
+--- /dev/null
++++ b/src/lib/instruction-steps.tsx
+@@ -0,0 +1,118 @@
++import type { ReactNode } from "react";
++
++export type InstructionStep = {
++  title: string;
++  description?: string;
++  bullets?: ReactNode[];
++  image: string;
++  imageAlt: string;
++};
++
++export const INSTRUCTION_STEPS: InstructionStep[] = [
++  {
++    title: "Step 1: Open the SNAPpad",
++    description: "Use the easy-tear tab to open the SNAPpad.",
++    image: "/tdcs/step1_open_snappad.png",
++    imageAlt: "Open the SNAPpad using the easy-tear tab.",
++  },
++  {
++    title: "Step 2: Attach the SNAPpad to the tDCS cap",
++    bullets: [
++      "Take the tDCS cap out of the bag.",
++      "Attach the sponge to the tDCS cap snap connector using the metal end of the sponge.",
++      "There are 2 snap connectors on the cap, so 2 sponges will be used.",
++    ],
++    image: "/tdcs/step2_attach_snappad_cap.png",
++    imageAlt: "Attach the SNAPpad sponges to the tDCS cap snap connectors.",
++  },
++  {
++    title: "Step 3: Ensure the sponges are placed properly",
++    bullets: [
++      "Ensure the circular sponge retainers are matched with the circular holes in the tDCS cap.",
++    ],
++    image: "/tdcs/step3_sponges_placed.png",
++    imageAlt: "Sponges aligned with circular retainers on the tDCS cap.",
++  },
++  {
++    title: "Step 4: Wear the cap",
++    bullets: [
++      "Wear the strap on the back of your head.",
++      "Each sponge should be located on its designated location (top of the head and front of the head).",
++      "A white triangle next to the “front” sponge should be pointed down towards the nose.",
++    ],
++    image: "/tdcs/step4_wear_cap.png",
++    imageAlt: "Participant wearing the tDCS cap in the correct position.",
++  },
++  {
++    title: "Step 5: Connect the cap and tDCS remote",
++    bullets: [
++      "Connect the red wire into the red port.",
++      "Connect the black wire into the black port.",
++    ],
++    image: "/tdcs/step5_connect_cap_remote.png",
++    imageAlt: "Red and black wires connected from cap to tDCS remote.",
++  },
++  {
++    title: "Step 6: Turn on the tDCS remote",
++    bullets: [
++      "Hold the power button for 5 seconds to turn on the tDCS remote.",
++      "Press any key to get to the main menu.",
++      "Choose option 1 for stimulation.",
++    ],
++    image: "/tdcs/step6_turn_on_remote.png",
++    imageAlt: "Turning on the tDCS remote and selecting stimulation.",
++  },
++  {
++    title: "Step 7: Check stimulation quality",
++    bullets: [
++      "The remote will now tell you the connection quality of the sponge with your head.",
++      "There are 3 possible readings: poor, moderate, and good.",
++      "Ensure the stimulation quality is either moderate or good to continue.",
++      "Once it is either moderate or good, press the # key.",
++    ],
++    image: "/tdcs/step7_check_quality.png",
++    imageAlt: "Remote showing stimulation connection quality.",
++  },
++  {
++    title: "Step 8: What to do if connection quality is poor",
++    bullets: [
++      "If connection quality is poor, move hair from under the sponge out.",
++      "This will increase the area of contact between the skin and sponge.",
++    ],
++    image: "/tdcs/step8_poor_quality_hair.png",
++    imageAlt: "Adjusting hair under the sponge to improve connection quality.",
++  },
++  {
++    title: "Step 9: Enter the unique DOS code",
++    bullets: [
++      "Today’s Code is automatically assigned to you.",
++      "Enter the 6-digit code followed by the # key (e.g. 123456#).",
++    ],
++    image: "/tdcs/step9_enter_dos_code.png",
++    imageAlt: "Entering a unique 6-digit DOS code on the remote.",
++  },
++  {
++    title: "Step 10: Start the stimulation",
++      bullets: [
++        "A blue box should now appear. Press any key to continue.",
++        "You should now see a 20-minute timer appear.",
++        "This is how you know the stimulation is proceeding properly.",
++        <strong key="contact-warning">
++          If the stimulation suddenly stops, fails to operate, or if you are prompted to restart the session with a new
++          code, please contact the study team immediately before proceeding.
++        </strong>,
++      ],
++      image: "/tdcs/step10_start_stimulation.png",
++      imageAlt: "Remote showing a 20-minute stimulation timer.",
++    },
++  {
++    title: "Step 11: End the stimulation",
++    bullets: [
++      "A blue box will appear once the 20-minute timer counts down to 0.",
++      "Press any button EXCEPT the power button to turn the remote off.",
++    ],
++    image: "/tdcs/step11_end_stimulation.png",
++    imageAlt: "Screen showing that stimulation has ended.",
++  },
++];
++
+diff --git a/src/components/InstructionStepContent.tsx b/src/components/InstructionStepContent.tsx
+--- /dev/null
++++ b/src/components/InstructionStepContent.tsx
+@@ -0,0 +1,15 @@
++import Image from "next/image";
++import type { ReactNode } from "react";
++import type { InstructionStep } from "@/lib/instruction-steps";
++export function InstructionStepContent({ step, codePanel }: { step: InstructionStep; codePanel?: ReactNode }) {
++  return <div className="instructions-layout">
++    <div className="instructions-text"><h2 className="step-title">{step.title}</h2>
++      {step.description && <p className="step-body">{step.description}</p>}
++      {step.bullets && <ul className="step-list">{step.bullets.map((item, i) => <li key={i}>{item}</li>)}</ul>}
++      {codePanel}
++    </div>
++    <div className="instructions-image-wrapper"><div className="instructions-image-frame">
++      <Image src={step.image} alt={step.imageAlt} fill sizes="(max-width: 800px) calc(100vw - 80px), (max-width: 1150px) 520px, 400px" className="instructions-image" />
++    </div></div>
++  </div>;
++}
+diff --git a/src/components/DateRangeFilter.tsx b/src/components/DateRangeFilter.tsx
+--- /dev/null
++++ b/src/components/DateRangeFilter.tsx
+@@ -0,0 +1,15 @@
++"use client";
++import { useId } from "react";
++import { dateInputValue, parseDateInput, filterDateError, isFilterDate } from "@/lib/date-range";
++export function DateRangeFilter({ start, end, onStartChange, onEndChange }: {
++  start: string; end: string; onStartChange: (value: string) => void; onEndChange: (value: string) => void;
++}) {
++  const id = useId(); const error = filterDateError(start, end);
++  return <fieldset className="date-range-filter"><legend>Date range <span>(MM/DD/YYYY)</span></legend>
++    <div className="date-range-fields">
++      <label htmlFor={`${id}-from`}>From<input id={`${id}-from`} type="text" inputMode="numeric" autoComplete="off" placeholder="MM/DD/YYYY" maxLength={10} value={dateInputValue(start)} onChange={(e) => onStartChange(parseDateInput(e.target.value))} aria-invalid={!!start && !isFilterDate(start)} aria-describedby={error ? `${id}-error` : undefined} /></label>
++      <label htmlFor={`${id}-to`}>To<input id={`${id}-to`} type="text" inputMode="numeric" autoComplete="off" placeholder="MM/DD/YYYY" maxLength={10} value={dateInputValue(end)} onChange={(e) => onEndChange(parseDateInput(e.target.value))} aria-invalid={!!end && !isFilterDate(end)} aria-describedby={error ? `${id}-error` : undefined} /></label>
++      <button type="button" className="btn btn-outline date-range-clear" disabled={!start && !end} onClick={() => { onStartChange(""); onEndChange(""); }}>Clear dates</button>
++    </div>{error && <p id={`${id}-error`} className="form-error" role="status">{error}</p>}
++  </fieldset>;
++}
+diff --git a/src/lib/date-range.ts b/src/lib/date-range.ts
+--- /dev/null
++++ b/src/lib/date-range.ts
+@@ -0,0 +1,35 @@
++import { calendarDayInstant } from "./study-time";
++export function isFilterDate(value: string) {
++  if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || value < "1900-01-01" || value > "9998-12-31") return false;
++  const date = new Date(`${value}T00:00:00Z`);
++  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
++}
++export function dateInputValue(value: string) {
++  if (!isFilterDate(value)) return value;
++  const [year, month, day] = value.split("-"); return `${month}/${day}/${year}`;
++}
++export function parseDateInput(value: string) {
++  const digits = value.replace(/\D/g, "").slice(0, 8);
++  const display = digits.length > 4 ? `${digits.slice(0, 2)}/${digits.slice(2, 4)}/${digits.slice(4)}` : digits.length > 2 ? `${digits.slice(0, 2)}/${digits.slice(2)}` : digits;
++  if (display.length !== 10) return display;
++  const [month, day, year] = display.split("/");
++  const iso = `${year}-${month}-${day}`;
++  return isFilterDate(iso) ? iso : display;
++}
++export function filterDateError(start: string, end: string) {
++  if ((start && !isFilterDate(start)) || (end && !isFilterDate(end))) return "Enter valid dates as MM/DD/YYYY, or clear the dates.";
++  if (start && end && start > end) return "From must be on or before To.";
++  return "";
++}
++export function apiDateRange(start: string | null, end: string | null, timezone: string, calendarOnly = false) {
++  const error = filterDateError(start || "", end || "");
++  if (error) throw new Error(error);
++  const result: { gte?: Date; lt?: Date } = {};
++  const boundary = (key: string) => calendarOnly ? new Date(`${key}T00:00:00Z`) : calendarDayInstant(key, timezone);
++  if (start) result.gte = boundary(start);
++  if (end) {
++    const nextDay = new Date(Date.parse(`${end}T00:00:00Z`) + 86400000).toISOString().slice(0, 10);
++    result.lt = boundary(nextDay);
++  }
++  return result;
++}
+diff --git a/src/app/admin/(protected)/activity/ClientPage.tsx b/src/app/admin/(protected)/activity/ClientPage.tsx
+--- a/src/app/admin/(protected)/activity/ClientPage.tsx
++++ b/src/app/admin/(protected)/activity/ClientPage.tsx
+@@ -1,6 +1,7 @@
+ "use client";
+ 
+-import { DateOfBirthSelect } from "@/components/DateOfBirthSelect";
++import { DateRangeFilter } from "@/components/DateRangeFilter";
++import { filterDateError } from "@/lib/date-range";
+ import { useAdminSession } from "@/components/AdminSessionContext";
+ import { formatStudyTime } from "@/lib/study-time";
+ import { downloadAdminExport } from "@/lib/admin-export";
+@@ -101,6 +102,7 @@
+   const [patientFilter, setPatientFilter] = useState("");
+   const [start, setStart] = useState("");
+   const [end, setEnd] = useState("");
++  const rangeError = filterDateError(start, end);
+ 
+   useEffect(() => {
+     const loadPatients = async () => {
+@@ -122,6 +124,7 @@
+   }, []);
+ 
+   const fetchSessions = async () => {
++    if (rangeError) { setError(rangeError); return; }
+     setLoading(true);
+     setError(null);
+     try {
+@@ -210,7 +213,7 @@
+         </button>
+       </div>
+ 
+-      <div className="admin-filter-grid">
++      <div className="admin-filter-grid compact-filter-bar">
+         <label className="form-label">
+           Patient
+           <select className="form-input" value={patientFilter} onChange={(e) => setPatientFilter(e.target.value)}>
+@@ -222,14 +225,13 @@
+             ))}
+           </select>
+         </label>
+-        <DateOfBirthSelect label="Start date (MM/DD/YYYY)" required={false} value={start} onChange={setStart} />
+-        <DateOfBirthSelect label="End date (MM/DD/YYYY)" required={false} value={end} onChange={setEnd} />
++        <DateRangeFilter start={start} end={end} onStartChange={setStart} onEndChange={setEnd} />
+         <div className="button-row" style={{ alignSelf: "end" }}>
+-          <button className="btn btn-primary" onClick={fetchSessions} disabled={loading}>
++          <button className="btn btn-primary" onClick={fetchSessions} disabled={loading || !!rangeError}>
+             {loading ? "Loading..." : "Apply filters"}
+           </button>
+           {mode === "survey" && (
+-            <button className="btn btn-outline" onClick={exportCsv} disabled={!sessions.length}>
++            <button className="btn btn-outline" onClick={exportCsv} disabled={!sessions.length || !!rangeError}>
+               Export CSV
+             </button>
+           )}
+diff --git a/src/app/admin/(protected)/surveys/ClientPage.tsx b/src/app/admin/(protected)/surveys/ClientPage.tsx
+--- a/src/app/admin/(protected)/surveys/ClientPage.tsx
++++ b/src/app/admin/(protected)/surveys/ClientPage.tsx
+@@ -1,6 +1,7 @@
+ "use client";
+ 
+-import { DateOfBirthSelect } from "@/components/DateOfBirthSelect";
++import { DateRangeFilter } from "@/components/DateRangeFilter";
++import { filterDateError } from "@/lib/date-range";
+ import { useAdminSession } from "@/components/AdminSessionContext";
+ import { formatStudyTime } from "@/lib/study-time";
+ import { downloadAdminExport } from "@/lib/admin-export";
+@@ -44,6 +45,7 @@
+   const [patientFilter, setPatientFilter] = useState("");
+   const [start, setStart] = useState("");
+   const [end, setEnd] = useState("");
++  const rangeError = filterDateError(start, end);
+ 
+   useEffect(() => {
+     const loadPatients = async () => {
+@@ -65,6 +67,7 @@
+   }, []);
+ 
+   const fetchSurveys = async () => {
++    if (rangeError) { setError(rangeError); return; }
+     setLoading(true);
+     setError(null);
+     try {
+@@ -102,7 +105,7 @@
+       <h1 className="page-title">Patient Surveys</h1>
+       <p className="page-subtitle">Review and export survey submissions.</p>
+ 
+-      <div className="admin-filter-grid">
++      <div className="admin-filter-grid compact-filter-bar">
+         <label className="form-label">
+           Patient
+           <select className="form-input" value={patientFilter} onChange={(e) => setPatientFilter(e.target.value)}>
+@@ -114,13 +117,12 @@
+             ))}
+           </select>
+         </label>
+-        <DateOfBirthSelect label="Start date (MM/DD/YYYY)" required={false} value={start} onChange={setStart} />
+-        <DateOfBirthSelect label="End date (MM/DD/YYYY)" required={false} value={end} onChange={setEnd} />
++        <DateRangeFilter start={start} end={end} onStartChange={setStart} onEndChange={setEnd} />
+         <div className="button-row" style={{ alignSelf: "end" }}>
+-          <button className="btn btn-primary" onClick={fetchSurveys} disabled={loading}>
++          <button className="btn btn-primary" onClick={fetchSurveys} disabled={loading || !!rangeError}>
+             {loading ? "Loading..." : "Apply filters"}
+           </button>
+-          <button className="btn btn-outline" onClick={exportCsv} disabled={!surveys.length}>
++          <button className="btn btn-outline" onClick={exportCsv} disabled={!surveys.length || !!rangeError}>
+             Export CSV
+           </button>
+         </div>
+diff --git a/src/app/admin/(protected)/chatlogs/ClientPage.tsx b/src/app/admin/(protected)/chatlogs/ClientPage.tsx
+--- a/src/app/admin/(protected)/chatlogs/ClientPage.tsx
++++ b/src/app/admin/(protected)/chatlogs/ClientPage.tsx
+@@ -1,6 +1,7 @@
+ "use client";
+ 
+-import { DateOfBirthSelect } from "@/components/DateOfBirthSelect";
++import { DateRangeFilter } from "@/components/DateRangeFilter";
++import { filterDateError } from "@/lib/date-range";
+ import { useAdminSession } from "@/components/AdminSessionContext";
+ import { formatStudyTime, studyDateKey, formatCalendarDate } from "@/lib/study-time";
+ import { downloadAdminExport } from "@/lib/admin-export";
+@@ -40,6 +41,7 @@
+   const [q, setQ] = useState("");
+   const [start, setStart] = useState("");
+   const [end, setEnd] = useState("");
++  const rangeError = filterDateError(start, end);
+ 
+   useEffect(() => {
+     const loadPatients = async () => {
+@@ -61,6 +63,7 @@
+   }, []);
+ 
+   const fetchLogs = async () => {
++    if (rangeError) { setError(rangeError); return; }
+     setLoading(true);
+     setError(null);
+     try {
+@@ -116,7 +119,7 @@
+       <h1 className="page-title">Chat Logs</h1>
+       <p className="page-subtitle">Filter by patient, date, or keyword. Export visible logs as CSV or TXT.</p>
+ 
+-      <div className="admin-filter-grid">
++      <div className="admin-filter-grid compact-filter-bar">
+         <label className="form-label">
+           Patient
+           <select className="form-input" value={patientFilter} onChange={(e) => setPatientFilter(e.target.value)}>
+@@ -128,20 +131,19 @@
+             ))}
+           </select>
+         </label>
+-        <DateOfBirthSelect label="Start date (MM/DD/YYYY)" required={false} value={start} onChange={setStart} />
+-        <DateOfBirthSelect label="End date (MM/DD/YYYY)" required={false} value={end} onChange={setEnd} />
++        <DateRangeFilter start={start} end={end} onStartChange={setStart} onEndChange={setEnd} />
+         <label className="form-label">
+           Keyword
+           <input className="form-input" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search text" />
+         </label>
+         <div className="button-row" style={{ alignSelf: "end" }}>
+-          <button className="btn btn-primary" onClick={fetchLogs} disabled={loading}>
++          <button className="btn btn-primary" onClick={fetchLogs} disabled={loading || !!rangeError}>
+             {loading ? "Loading..." : "Apply filters"}
+           </button>
+-          <button className="btn btn-outline" onClick={exportCsv} disabled={!logs.length}>
++          <button className="btn btn-outline" onClick={exportCsv} disabled={!logs.length || !!rangeError}>
+             Export CSV
+           </button>
+-          <button className="btn btn-outline" onClick={exportTxt} disabled={!logs.length}>
++          <button className="btn btn-outline" onClick={exportTxt} disabled={!logs.length || !!rangeError}>
+             Export TXT
+           </button>
+         </div>
+diff --git a/src/app/api/admin/activity/route.ts b/src/app/api/admin/activity/route.ts
+--- a/src/app/api/admin/activity/route.ts
++++ b/src/app/api/admin/activity/route.ts
+@@ -1,3 +1,5 @@
++import { apiDateRange, filterDateError } from "@/lib/date-range";
++import { getStudyTimezone } from "@/lib/patientCode";
+ import { withAdmin, ALL_ADMIN_ROLES } from "@/lib/admin-access";
+ import { NextRequest, NextResponse } from "next/server";
+ import { prisma } from "@/lib/db";
+@@ -11,12 +13,11 @@
+     const end = searchParams.get("end");
+     const limit = Math.min(parseInt(searchParams.get("limit") || "200", 10), 500);
+ 
+-    const where: { patientId?: string; assignedFor?: { gte?: Date; lte?: Date } } = {};
++    const where: { patientId?: string; assignedFor?: { gte?: Date; lt?: Date } } = {};
+     if (patientId) where.patientId = patientId;
+-    if (start || end) {
+-      where.assignedFor = {};
+-      if (start) where.assignedFor.gte = new Date(start);
+-      if (end) where.assignedFor.lte = new Date(end);
++if (start || end) {
++      if (filterDateError(start || "", end || "")) return NextResponse.json({ error: "Enter a valid date range with From on or before To." }, { status: 400 });
++      where.assignedFor = apiDateRange(start, end, await getStudyTimezone(), true);
+     }
+ 
+     const assignments = await prisma.codeAssignment.findMany({
+diff --git a/src/app/api/admin/surveys/route.ts b/src/app/api/admin/surveys/route.ts
+--- a/src/app/api/admin/surveys/route.ts
++++ b/src/app/api/admin/surveys/route.ts
+@@ -1,3 +1,5 @@
++import { apiDateRange, filterDateError } from "@/lib/date-range";
++import { getStudyTimezone } from "@/lib/patientCode";
+ import { withAdmin, ALL_ADMIN_ROLES } from "@/lib/admin-access";
+ import { NextRequest, NextResponse } from "next/server";
+ import { prisma } from "@/lib/db";
+@@ -11,14 +13,13 @@
+     const end = searchParams.get("end");
+     const limit = Math.min(parseInt(searchParams.get("limit") || "500", 10), 1000);
+ 
+-    const where: { codeAssignmentId?: string; patientId?: string; createdAt?: { gte?: Date; lte?: Date } } = {};
++    const where: { codeAssignmentId?: string; patientId?: string; createdAt?: { gte?: Date; lt?: Date } } = {};
+     if (patientId) where.patientId = patientId;
+     const sessionId = searchParams.get("sessionId");
+     if (sessionId) where.codeAssignmentId = sessionId;
+-    if (start || end) {
+-      where.createdAt = {};
+-      if (start) where.createdAt.gte = new Date(start);
+-      if (end) where.createdAt.lte = new Date(end);
++if (start || end) {
++      if (filterDateError(start || "", end || "")) return NextResponse.json({ error: "Enter a valid date range with From on or before To." }, { status: 400 });
++      where.createdAt = apiDateRange(start, end, await getStudyTimezone(), false);
+     }
+ 
+     const surveys = await prisma.surveyResponse.findMany({
+diff --git a/src/app/api/admin/chatlogs/route.ts b/src/app/api/admin/chatlogs/route.ts
+--- a/src/app/api/admin/chatlogs/route.ts
++++ b/src/app/api/admin/chatlogs/route.ts
+@@ -1,3 +1,5 @@
++import { apiDateRange, filterDateError } from "@/lib/date-range";
++import { getStudyTimezone } from "@/lib/patientCode";
+ import { withAdmin, ALL_ADMIN_ROLES } from "@/lib/admin-access";
+ import { NextRequest, NextResponse } from "next/server";
+ import { prisma } from "@/lib/db";
+@@ -12,13 +14,12 @@
+     const end = searchParams.get("end");
+     const limit = Math.min(parseInt(searchParams.get("limit") || "300", 10), 1000);
+ 
+-    const where: { patientId?: string; content?: { contains: string; mode: "insensitive" }; createdAt?: { gte?: Date; lte?: Date } } = {};
++    const where: { patientId?: string; content?: { contains: string; mode: "insensitive" }; createdAt?: { gte?: Date; lt?: Date } } = {};
+     if (patientId) where.patientId = patientId;
+     if (q) where.content = { contains: q, mode: "insensitive" };
+-    if (start || end) {
+-      where.createdAt = {};
+-      if (start) where.createdAt.gte = new Date(start);
+-      if (end) where.createdAt.lte = new Date(end);
++if (start || end) {
++      if (filterDateError(start || "", end || "")) return NextResponse.json({ error: "Enter a valid date range with From on or before To." }, { status: 400 });
++      where.createdAt = apiDateRange(start, end, await getStudyTimezone(), false);
+     }
+ 
+     const logs = await prisma.chatLog.findMany({
+diff --git a/tests/phase4-preview.tsx b/tests/phase4-preview.tsx
+--- a/tests/phase4-preview.tsx
++++ b/tests/phase4-preview.tsx
+@@ -1,11 +1,25 @@
+-// Render actual UI components with the fake services supplied by the preview harness.
+-// This file is outside the app router and cannot expose a production preview route.
++// Actual UI components with fake services supplied by the local-only harness.
++// No production preview route or participant data is exposed.
+ import { AppFrame } from "../src/components/AppFrame";
+ import AdminLayout from "../src/app/admin/(protected)/layout";
+ import Dashboard from "../src/app/admin/(protected)/page";
++import SessionFilters from "../src/app/admin/(protected)/activity/ClientPage";
++import ChatFilters from "../src/app/admin/(protected)/chatlogs/ClientPage";
++import Filters from "../src/app/admin/(protected)/surveys/ClientPage";
+ import Camera from "../src/app/video-recording-start/page";
+ import Login from "../src/app/login/page";
+-export async function preview(kind: "admin" | "camera" | "login") {
+-  const content = kind === "admin" ? await AdminLayout({ children: await Dashboard() }) : kind === "camera" ? <Camera /> : <Login />;
++import Consent from "../src/app/consent/page";
++import Before from "../src/app/before-treatment-survey/page";
++import Survey from "../src/app/survey/page";
++import Exit from "../src/app/exit/page";
++import { InstructionStepContent } from "../src/components/InstructionStepContent";
++import { INSTRUCTION_STEPS } from "../src/lib/instruction-steps";
++export async function preview(kind: "admin" | "camera" | "login" | "instructions" | "filters" | "consent" | "before" | "survey" | "exit", step = 0) {
++  const content = kind === "admin" ? await AdminLayout({ children: await Dashboard() }) : kind === "filters" ? await AdminLayout({ children: step === 1 ? <SessionFilters /> : step === 2 ? <ChatFilters /> : <Filters /> })
++    : kind === "camera" ? <Camera /> : kind === "consent" ? <Consent /> : kind === "before" ? <Before /> : kind === "survey" ? <Survey /> : kind === "exit" ? <Exit />
++    : kind === "instructions" ? <div className="instructions-root"><div className="instructions-shell">
++      <aside className="instructions-island"><div className="recording-widget"><p>○ Recording pending</p><p>Fake-data layout preview</p></div></aside>
++      <div className="instructions-panel"><h1 className="page-title">tDCS Instructions</h1><p className="step-header">Step {step + 1} of {INSTRUCTION_STEPS.length}</p><InstructionStepContent step={INSTRUCTION_STEPS[step]} /><div className="button-row"><button>Back</button><button>Next</button></div></div>
++    </div></div> : <Login />;
+   return <AppFrame>{content}</AppFrame>;
+ }
+diff --git a/tests/layout-date-filters.test.cjs b/tests/layout-date-filters.test.cjs
+--- /dev/null
++++ b/tests/layout-date-filters.test.cjs
+@@ -0,0 +1,24 @@
++/* eslint-disable @typescript-eslint/no-require-imports */
++const {test}=require('node:test');const assert=require('node:assert/strict');const {load}=require('./load-ts.cjs');const {NextRequest}=require('next/server');const {renderToStaticMarkup}=require('react-dom/server');
++const dates=load('src/lib/date-range.ts');
++test('compact date input accepts MM/DD/YYYY and preserves partial typing',()=>{
++ assert.equal(dates.parseDateInput('12052026'),'2026-12-05');assert.equal(dates.parseDateInput('12/05/2026'),'2026-12-05');assert.equal(dates.dateInputValue('2026-12-05'),'12/05/2026');assert.equal(dates.parseDateInput('123'),'12/3');assert.equal(dates.parseDateInput(''),'');
++ assert.ok(dates.filterDateError('02/30/2026',''));assert.ok(dates.filterDateError('2026-12-06','2026-12-05'));assert.equal(dates.filterDateError('','2026-12-05'),'');
++});
++test('timestamp ranges include the whole final study-local day',()=>{
++ const range=dates.apiDateRange('2026-12-04','2026-12-05','America/Phoenix');assert.equal(range.gte.toISOString(),'2026-12-04T07:00:00.000Z');assert.equal(range.lt.toISOString(),'2026-12-06T07:00:00.000Z');
++ const calendar=dates.apiDateRange('2026-12-04','2026-12-05','America/Phoenix',true);assert.equal(calendar.gte.toISOString(),'2026-12-04T00:00:00.000Z');assert.equal(calendar.lt.toISOString(),'2026-12-06T00:00:00.000Z');
++ for(const [start,end] of [['bad',''],['2026-02-30',''],['2026-12-05','2026-12-04']])assert.throws(()=>dates.apiDateRange(start,end,'America/Phoenix'));
++});
++test('date filters render two text inputs, not six DOB dropdowns',()=>{
++ const React=require('react');const {DateRangeFilter}=load('src/components/DateRangeFilter.tsx');const html=renderToStaticMarkup(React.createElement(DateRangeFilter,{start:'',end:'',onStartChange(){},onEndChange(){}}));
++ assert.equal((html.match(/<input/g)||[]).length,2);assert.doesNotMatch(html,/<select/);assert.match(html,/Clear dates/);assert.match(html,/MM\/DD\/YYYY/);
++});
++test('all instruction images use the shared constrained frame',()=>{
++ const React=require('react');const {INSTRUCTION_STEPS}=load('src/lib/instruction-steps.tsx');const {InstructionStepContent}=load('src/components/InstructionStepContent.tsx');assert.equal(INSTRUCTION_STEPS.length,11);
++ for(const step of INSTRUCTION_STEPS){const html=renderToStaticMarkup(React.createElement(InstructionStepContent,{step}));assert.match(html,/instructions-image-frame/);assert.match(html,/data-nimg="fill"/);assert.ok(step.image.startsWith('/tdcs/'));}
++});
++for(const area of ['activity','surveys','chatlogs'])test(`${area} API rejects invalid ranges before querying patient data`,async()=>{
++ let queried=false;const route=load(`src/app/api/admin/${area}/route.ts`,{'src/lib/admin-access.ts':{ALL_ADMIN_ROLES:[],withAdmin:(_roles,_action,handler)=>handler},'src/lib/patientCode.ts':{getStudyTimezone:async()=> 'America/Phoenix'},'src/lib/db.ts':{prisma:{codeAssignment:{findMany:async()=>{queried=true;}},surveyResponse:{findMany:async()=>{queried=true;}},chatLog:{findMany:async()=>{queried=true;}}}}});
++ const response=await route.GET(new NextRequest(`https://example.test/api/admin/${area}?start=2026-02-30`),{});assert.equal(response.status,400);assert.equal(queried,false);
++});

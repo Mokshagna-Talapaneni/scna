@@ -1,6 +1,7 @@
 "use client";
 
-import { DateOfBirthSelect } from "@/components/DateOfBirthSelect";
+import { DateRangeFilter } from "@/components/DateRangeFilter";
+import { filterDateError } from "@/lib/date-range";
 import { useAdminSession } from "@/components/AdminSessionContext";
 import { formatStudyTime } from "@/lib/study-time";
 import { downloadAdminExport } from "@/lib/admin-export";
@@ -101,6 +102,7 @@ export default function AdminActivityPage() {
   const [patientFilter, setPatientFilter] = useState("");
   const [start, setStart] = useState("");
   const [end, setEnd] = useState("");
+  const rangeError = filterDateError(start, end);
 
   useEffect(() => {
     const loadPatients = async () => {
@@ -122,6 +124,7 @@ export default function AdminActivityPage() {
   }, []);
 
   const fetchSessions = async () => {
+    if (rangeError) { setError(rangeError); return; }
     setLoading(true);
     setError(null);
     try {
@@ -210,7 +213,7 @@ const exportSurvey = async (session: SessionRow) => {
         </button>
       </div>
 
-      <div className="admin-filter-grid">
+      <div className="admin-filter-grid compact-filter-bar">
         <label className="form-label">
           Patient
           <select className="form-input" value={patientFilter} onChange={(e) => setPatientFilter(e.target.value)}>
@@ -222,14 +225,13 @@ const exportSurvey = async (session: SessionRow) => {
             ))}
           </select>
         </label>
-        <DateOfBirthSelect label="Start date (MM/DD/YYYY)" required={false} value={start} onChange={setStart} />
-        <DateOfBirthSelect label="End date (MM/DD/YYYY)" required={false} value={end} onChange={setEnd} />
+        <DateRangeFilter start={start} end={end} onStartChange={setStart} onEndChange={setEnd} />
         <div className="button-row" style={{ alignSelf: "end" }}>
-          <button className="btn btn-primary" onClick={fetchSessions} disabled={loading}>
+          <button className="btn btn-primary" onClick={fetchSessions} disabled={loading || !!rangeError}>
             {loading ? "Loading..." : "Apply filters"}
           </button>
           {mode === "survey" && (
-            <button className="btn btn-outline" onClick={exportCsv} disabled={!sessions.length}>
+            <button className="btn btn-outline" onClick={exportCsv} disabled={!sessions.length || !!rangeError}>
               Export CSV
             </button>
           )}

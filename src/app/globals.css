@@ -240,3 +240,37 @@ html[data-contrast=high] :is(.admin-panel, .survey-field, .scroll-box, .video-st
 }
 @media(max-width: 800px) { .admin-sidebar:not(.is-open) { visibility: hidden; } .admin-sidebar.is-open { visibility: visible; } }
 .chat-widget-container, .resource-dock, .chat-widget-input textarea, .chat-widget-mode { font-size: 1.125rem; }
+
+/* Keep Next/Image fill inside a real, bounded positioning context. */
+.instructions-shell > *, .instructions-layout > *, .instructions-panel, .instructions-image-wrapper { min-width: 0; }
+.instructions-layout { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); }
+.instructions-image-wrapper { width: 100%; }
+.instructions-image-frame { position: relative; width: 100%; aspect-ratio: 4 / 3; max-height: 480px; margin: 0 auto; }
+.instructions-image { object-fit: contain; }
+.instructions-text { overflow-wrap: anywhere; }
+.instructions-top-bar .pill-button { white-space: normal; text-align: center; }
+@media (max-width: 1150px) { .instructions-layout { grid-template-columns: minmax(0, 1fr); } .instructions-image-frame { max-width: 520px; } }
+@media (max-width: 800px) {
+  .instructions-shell { grid-template-columns: minmax(0, 1fr); }
+  .instructions-panel { grid-row: 1; }
+  .instructions-island { grid-row: 2; grid-template-columns: minmax(0, 1fr); }
+  .instructions-image-frame { max-height: 380px; }
+  .instructions-top-bar { justify-content: flex-start; }
+}
+/* Compact report filters. Patient DOB controls intentionally remain separate. */
+.compact-filter-bar { display: flex; flex-wrap: wrap; gap: 1rem; align-items: end; }
+.compact-filter-bar > .form-label { flex: 1 1 180px; min-width: 0; }
+.compact-filter-bar > .button-row { margin-top: 0; justify-content: flex-start; }
+.date-range-filter { flex: 2 1 360px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.date-range-filter legend { margin-bottom: .35rem; font-size: .875rem; }
+.date-range-filter legend span { font-weight: 400; color: var(--text-muted); }
+.date-range-fields { display: flex; align-items: end; gap: .65rem; }
+.date-range-fields label { flex: 1 1 120px; min-width: 0; font-size: .875rem; }
+.date-range-fields input { min-width: 0; font-variant-numeric: tabular-nums; }
+.date-range-clear { flex: 0 0 auto; min-height: 48px; padding-inline: .8rem; font-size: .875rem; }
+.date-range-filter .form-error { margin: .5rem 0 0; font-size: .875rem; }
+@media(max-width: 480px) { .date-range-fields { flex-wrap: wrap; } .date-range-clear { min-height: 40px; } }
+@media(max-width: 800px) { .patient-progress li.current { min-width: 0; } .patient-progress li.current > span:last-child { min-width: 0; overflow-wrap: anywhere; } }
+/* Scroll wide tables inside their cards, not the entire dashboard. */
+.admin-stack > *, .metric-grid > *, .admin-grid-2col > *, .admin-nav-grid > * { min-width: 0; }
+.metric-card { overflow-wrap: anywhere; }
