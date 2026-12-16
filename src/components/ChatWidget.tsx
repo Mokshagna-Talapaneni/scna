@@ -17,7 +17,7 @@ export default function ChatWidget() {
   const [isSending, setIsSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  if (pathname === "/login" || pathname === "/exit" || pathname?.startsWith("/admin")) return null;
+  if (pathname === "/login" || pathname === "/patient" || pathname === "/exit" || pathname?.startsWith("/admin")) return null;
 
   const toggleOpen = () => {
     setIsOpen((prev) => !prev);

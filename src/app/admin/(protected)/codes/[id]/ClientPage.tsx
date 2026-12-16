@@ -37,10 +37,10 @@ const STATUS_LABELS: Record<CodeStatus, string> = {
 };
 
 const STATUS_COLORS: Record<CodeStatus, string> = {
-  [CodeStatus.AVAILABLE]: "#16a34a",
-  [CodeStatus.ASSIGNED]: "#1d4ed8",
-  [CodeStatus.USED]: "#6b7280",
-  [CodeStatus.INACTIVE]: "#b91c1c",
+  [CodeStatus.AVAILABLE]: "#276749",
+  [CodeStatus.ASSIGNED]: "#1E3A5F",
+  [CodeStatus.USED]: "#4A5568",
+  [CodeStatus.INACTIVE]: "#9B2C2C",
 };
 
 const STATUS_FILTERS: Array<CodeStatus | "ALL"> = ["ALL", CodeStatus.AVAILABLE, CodeStatus.ASSIGNED, CodeStatus.USED, CodeStatus.INACTIVE];

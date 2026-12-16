@@ -4,7 +4,7 @@ export type AdminRole = "ADMIN" | "SUB_ADMIN";
 export type PatientSessionPayload = {
   patientRecordId: string;
   patientId: string;
-  codeAssignmentId: string;
+  codeAssignmentId: string | null;
   iat: number;
   exp: number;
 };
@@ -32,7 +32,8 @@ export function isPatientSession(value: unknown): value is PatientSessionPayload
   if (!value || typeof value !== "object") return false;
   const v = value as Record<string, unknown>;
   return validTimes(v) && typeof v.patientRecordId === "string" && !!v.patientRecordId &&
-    typeof v.patientId === "string" && !!v.patientId && typeof v.codeAssignmentId === "string" && !!v.codeAssignmentId;
+    typeof v.patientId === "string" && !!v.patientId &&
+    (v.codeAssignmentId === null || (typeof v.codeAssignmentId === "string" && !!v.codeAssignmentId));
 }
 export function sessionTimes() {
   const iat = Math.floor(Date.now() / 1000);

@@ -36,7 +36,7 @@ export default function LoginPage() {
         throw new Error(json?.error || "Unable to log in. Please try again.");
       }
 
-      router.replace("/consent");
+      router.replace(json.status === "assigned" ? "/consent" : "/patient");
     } catch (err) {
       setError((err as Error).message);
     } finally {

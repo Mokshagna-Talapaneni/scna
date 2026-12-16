@@ -1,0 +1,3222 @@
+diff --git a/README.md b/README.md
+--- a/README.md
++++ b/README.md
+@@ -96,3 +96,15 @@
+ `vercel.json` schedules `/api/cron/alerts` every ten minutes. Vercel supplies `Authorization: Bearer <CRON_SECRET>`. The cron and the ADMIN retry action share the same pending-survey and failed/pending email processing. Set the secret through deployment configuration, never source control. The deployment plan must support sub-daily cron schedules.
+ 
+ Patient history is `/admin/users/[id]`. Both staff roles can edit first name, last name and DOB, reset PINs, and change active status. Account administration and destructive operations remain ADMIN-only.
++
++## Phase 4 interface and session continuity
++
++The participant UI uses the Poppins/navy/teal design system, a sticky session-progress header, persistent study-team contact, high-contrast preference and an offline banner. Camera, survey, instructions and exit routes retain their existing URLs. Consent and validated survey text are unchanged.
++
++The admin workspace includes role-aware navigation, Patient ID search, summary cards, recent sessions, alert inbox and patient timelines. Patient history shows adherence against **explicit ADMIN-entered planned dates**, not an assumed daily schedule. No planned dates means expected/missed counts are unknown, not zero adherence.
++
++Apply `20261204120000_phase4_experience` before serving this version. It adds instruction-step/completion metadata, a unique upload retry identifier and PlannedSession dates. Existing in-progress sessions have no saved instruction index from earlier versions; schedule the rollout between participant sessions rather than inferring a treatment step.
++
++Instruction navigation is saved server-side. Refresh returns to the saved step; completed survey answers are never loaded into an editable survey. Video uploads show progress and make up to three application-level attempts using one pending recording ID; explicit retry and continuation without a saved recording are available on failure. Browsers warn before leaving while a recording is unsaved. A forced tab/browser close can still discard unsaved in-memory video; instruction resume is not video-byte recovery.
++
++See [Phase 4 handoff](docs/phase-4-branding-redesign.md) for files, migration details, checks and fake-data manual testing.
+diff --git a/prisma/schema.prisma b/prisma/schema.prisma
+--- a/prisma/schema.prisma
++++ b/prisma/schema.prisma
+@@ -70,6 +70,7 @@
+ }
+ 
+ model Patient {
++  plannedSessions PlannedSession[]
+   preTreatmentSurveys PreTreatmentSurvey[]
+   adverseEventAlerts AdverseEventAlert[]
+   consents         ConsentRecord[]
+@@ -120,6 +121,8 @@
+ }
+ 
+ model CodeAssignment {
++  instructionStep Int @default(0)
++  instructionsCompletedAt DateTime?
+   preTreatmentSurvey PreTreatmentSurvey?
+   adverseEventAlerts AdverseEventAlert[]
+   sessionStartedAt     DateTime?
+@@ -214,6 +217,7 @@
+ }
+ 
+ model VideoRecording {
++  uploadRequestId String? @unique
+   id               String               @id @default(cuid())
+   patientId        String
+   codeAssignmentId String?
+@@ -410,3 +414,12 @@
+   createdAt DateTime @default(now())
+   @@index([key, createdAt])
+ }
++
++model PlannedSession {
++  id String @id @default(cuid())
++  patientId String
++  plannedFor DateTime @db.Date
++  createdAt DateTime @default(now())
++  patient Patient @relation(fields: [patientId], references: [id])
++  @@unique([patientId, plannedFor])
++}
+diff --git a/prisma/migrations/20261204120000_phase4_experience/migration.sql b/prisma/migrations/20261204120000_phase4_experience/migration.sql
+--- /dev/null
++++ b/prisma/migrations/20261204120000_phase4_experience/migration.sql
+@@ -0,0 +1,12 @@
++ALTER TABLE "CodeAssignment" ADD COLUMN "instructionStep" INTEGER NOT NULL DEFAULT 0,
++ ADD COLUMN "instructionsCompletedAt" TIMESTAMP(3);
++ALTER TABLE "CodeAssignment" ADD CONSTRAINT "CodeAssignment_instructionStep_range" CHECK ("instructionStep" BETWEEN 0 AND 10);
++ALTER TABLE "VideoRecording" ADD COLUMN "uploadRequestId" TEXT;
++CREATE UNIQUE INDEX "VideoRecording_uploadRequestId_key" ON "VideoRecording"("uploadRequestId");
++CREATE TABLE "PlannedSession" (
++ "id" TEXT NOT NULL PRIMARY KEY, "patientId" TEXT NOT NULL, "plannedFor" DATE NOT NULL,
++ "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
++ CONSTRAINT "PlannedSession_patientId_fkey" FOREIGN KEY ("patientId") REFERENCES "Patient"("id") ON DELETE RESTRICT ON UPDATE CASCADE
++);
++CREATE UNIQUE INDEX "PlannedSession_patientId_plannedFor_key" ON "PlannedSession"("patientId", "plannedFor");
++-- Do not invent historical instruction completion times or expected study dates.
+diff --git a/src/app/layout.tsx b/src/app/layout.tsx
+--- a/src/app/layout.tsx
++++ b/src/app/layout.tsx
+@@ -1,9 +1,8 @@
+-import { SessionConnectionStatus } from "@/components/SessionConnectionStatus";
++import { AppFrame } from "@/components/AppFrame";
+ // src/app/layout.tsx
+ import { Poppins } from "next/font/google";
+ import type { Metadata } from "next";
+ import { ReactNode } from "react";
+-import Image from "next/image";
+ import ChatWidget from "../components/ChatWidget";
+ import ResourceDock from "../components/ResourceDock";
+ import "./globals.css";
+@@ -24,40 +23,9 @@
+   return (
+     <html lang="en" className={poppins.variable}>
+       <body>
+-        <div className="app-root">
+-          <header className="app-header">
+-            <div className="app-header-content">
+-              <Image src="/icon.svg" alt="tDCS" width={32} height={32} className="app-header-icon" />
+-              <span>Sleep & Circadian Neuromodulation Assistant</span>
+-            </div>
+-          </header>
+-
+-          <SessionConnectionStatus />
+-          <main className="app-main">
+-            <div className="app-card">{children}</div>
+-          </main>
+-
+-          <footer className="app-footer">
+-            <div className="app-footer-inner">
+-              <div className="app-footer-logo">
+-                <Image
+-                  src="/ua/ua-logo.png"
+-                  alt="The University of Arizona"
+-                  fill
+-                  sizes="120px"
+-                />
+-              </div>
+-              <div className="app-footer-text">
+-                <span className="app-footer-title">Pain Neuroscience Research Lab · </span>
+-                <span className="app-footer-subtitle">College of Nursing · The University of Arizona</span>
+-              </div>
+-            </div>
+-          </footer>
+-
+-          {/* Floating chatbot lives here so it appears on every page */}
+-          <ResourceDock />
+-          <ChatWidget />
+-        </div>
++        <AppFrame>{children}</AppFrame>
++        <ResourceDock />
++        <ChatWidget />
+       </body>
+     </html>
+   );
+diff --git a/src/app/globals.css b/src/app/globals.css
+--- a/src/app/globals.css
++++ b/src/app/globals.css
+@@ -30,1491 +30,213 @@
+   --accent: var(--ua-red);
+   --card-bg: #ffffff;
+ }
++/* SCNA Phase 4: one visual system for the participant and study-team workspaces. */
++:root { --surface: #fff; --primary: var(--action); --accent: var(--brand-navy); --muted-surface: #F0F4F8; color-scheme: light; }
++* { box-sizing: border-box; }
++html { scroll-behavior: smooth; scroll-padding-top: 150px; }
++body { margin: 0; background: var(--bg); color: var(--text); font-family: var(--font-poppins), sans-serif; line-height: 1.6; font-size: 16px; }
++button, input, select, textarea { font: inherit; }
++a { color: var(--brand-navy); text-underline-offset: .2em; }
++a:hover { color: var(--action); }
++h1, h2, h3, h4, p { margin-top: 0; }
++h1, h2, h3, h4 { color: var(--brand-navy-dark); line-height: 1.25; font-weight: 600; }
++h1 { font-size: clamp(1.9rem, 3vw, 2.6rem); letter-spacing: -.035em; margin-bottom: .75rem; }
++h2 { font-size: 1.35rem; margin-bottom: 1rem; }
++h3 { font-size: 1.1rem; }
++img, video { max-width: 100%; }
++button, .btn, .pill-button { display: inline-flex; justify-content: center; align-items: center; gap: .5rem; border: 1px solid var(--border); background: var(--surface); color: var(--brand-navy); padding: .65rem 1.15rem; min-height: 44px; border-radius: var(--radius-pill); font-weight: 500; cursor: pointer; text-decoration: none; transition: background .16s ease, box-shadow .16s ease; }
++button:hover:not(:disabled), .btn:hover, .pill-button:hover { background: var(--tint-blue); color: var(--brand-navy-dark); }
++.btn-primary, .pill-button-primary { background: var(--action); border-color: var(--action); color: white; }
++.btn-primary:hover:not(:disabled), .pill-button-primary:hover { background: var(--action-hover); border-color: var(--action-hover); color: #071B19; }
++.btn-danger, .pill-button-danger { background: var(--error-bg); color: #9B1C31; border-color: #E8A5AE; }
++.btn-danger:hover:not(:disabled), .pill-button-danger:hover { background: #FDE1E5; color: #7D1023; }
++button:disabled, .btn:disabled { cursor: not-allowed; background: var(--tint-gray); color: var(--text-muted); border-color: var(--border); opacity: 1; }
++:focus-visible { outline: var(--focus-outline) !important; outline-offset: 3px; box-shadow: 0 0 0 1px var(--brand-navy-dark); }
++input:not([type=radio]):not([type=checkbox]), select, textarea { width: 100%; min-height: 48px; border: 1px solid #A4B4C5; border-radius: 12px; background: var(--surface); color: var(--text); padding: .75rem .9rem; }
++input::placeholder, textarea::placeholder { color: var(--text-muted); opacity: 1; }
++select { appearance: none; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20' viewBox='0 0 24 24' fill='none' stroke='%231E3A5F' stroke-width='2'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E"); background-position: right .8rem center; background-repeat: no-repeat; padding-right: 2.5rem; }
++input[type=checkbox], input[type=radio] { width: 22px; height: 22px; accent-color: var(--action); flex-shrink: 0; }
++textarea { resize: vertical; display: block; }
++label { display: block; color: var(--text); }
++label > input, label > select, label > textarea { margin-top: .4rem; }
++fieldset { min-width: 0; }
++legend { font-weight: 600; color: var(--brand-navy); }
++.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
++.skip-link { position: fixed; top: -100px; left: 1rem; z-index: 10000; background: var(--surface); padding: 1rem; }
++.skip-link:focus { top: 1rem; }
++.application { min-height: 100vh; display: flex; flex-direction: column; }
++.site-header { position: sticky; top: 0; z-index: 90; background: var(--surface); border-top: 3px solid var(--ua-red); border-bottom: 1px solid var(--border); }
++.site-header-inner { max-width: 1400px; margin: auto; padding: 1rem 2rem; display: flex; justify-content: space-between; align-items: center; gap: 1.5rem; }
++.scna-brand { display: flex; align-items: center; gap: .8rem; color: var(--brand-navy); }
++.brand-mark { width: 50px; height: 50px; flex-shrink: 0; border-radius: 15px; background: var(--tint-blue); display: grid; place-items: center; color: var(--ua-red); font-weight: 700; }
++.scna-brand strong { display: block; font-size: 1.35rem; letter-spacing: .08em; line-height: 1.2; }
++.scna-brand span { display: block; font-size: .875rem; line-height: 1.4; margin-top: .2rem; color: var(--brand-navy); }
++.brand-break { display: none; }
++.header-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .65rem; }
++.workspace-main { flex: 1; width: 100%; }
++.participant-mode .page-container { max-width: 880px; margin: 2.5rem auto 3rem; padding: 2.5rem; background: var(--surface); border: 1px solid var(--border); border-radius: 24px; box-shadow: var(--shadow-soft); }
++.participant-mode .instructions-main .page-container { max-width: 1320px; background: transparent; border: 0; box-shadow: none; padding: 0 1.5rem; }
++.participant-mode { font-size: 18px; }
++.participant-mode :is(input, textarea, select, button, .btn, .pill-button, .page-subtitle, .form-label, .form-error, .form-hint, .step-header, .recording-subtext) { font-size: 1.125rem; }
++.participant-mode h1, .participant-mode h2 { font-weight: 600; }
++.participant-mode button, .participant-mode .btn { min-height: 50px; }
++.patient-progress { max-width: 1300px; margin: 0 auto; padding: .3rem 2rem 1.1rem; }
++.patient-progress ol { display: flex; padding: 0; margin: 0 0 .85rem; list-style: none; gap: .65rem; justify-content: space-between; }
++.patient-progress li { display: flex; align-items: center; gap: .55rem; color: var(--text-muted); font-size: .875rem; line-height: 1.35; }
++.progress-marker { display: grid; place-items: center; flex-shrink: 0; width: 28px; height: 28px; border: 1px solid #A4B4C5; border-radius: 50%; background: var(--surface); color: var(--text-muted); font-size: .875rem; }
++.patient-progress .current { color: var(--brand-navy); font-weight: 600; }
++.patient-progress .current .progress-marker { color: white; background: var(--action); border-color: var(--action); }
++.patient-progress .complete .progress-marker { background: var(--success-bg); color: var(--success-text); border-color: var(--success-text); }
++progress { display: block; width: 100%; height: 8px; border: 0; border-radius: 99px; background: var(--tint-gray); accent-color: var(--action); overflow: hidden; }
++progress::-webkit-progress-bar { background: var(--tint-gray); border-radius: 99px; }
++progress::-webkit-progress-value { background: var(--action); border-radius: 99px; }
++progress::-moz-progress-bar { background: var(--action); }
++.site-footer { padding: 2rem; color: #E2E8F0; background: var(--footer-bg); font-size: .875rem; }
++.site-footer > div:first-child { display: flex; align-items: center; justify-content: center; gap: 1.5rem; }
++.site-footer p { margin: 0; max-width: 640px; }
++.site-footer img { background: white; border-radius: 8px; padding: .4rem; }
++.site-footer a { color: white; }
++.study-contact-info { display: flex; flex-wrap: wrap; gap: .5rem 1rem; align-items: center; }
++.site-footer .study-contact-info { justify-content: center; margin-top: 1.5rem; }
++.study-contact-info > span:first-child { font-weight: 600; }
++.page-title { margin-bottom: .6rem; }
++.page-subtitle { color: var(--text-muted); margin-bottom: 1.6rem; }
++.section-title { margin-top: .4rem; }
++.form-field { display: grid; gap: .5rem; margin-bottom: 1.5rem; }
++.form-label { font-weight: 500; }
++.form-error, .video-start-error, .chat-error { color: var(--error-text); }
++.form-error::before { content: "⚠ "; }
++.form-hint { display: block; color: var(--text-muted); font-size: .875rem; margin-top: .3rem; }
++.button-row { display: flex; flex-wrap: wrap; gap: .75rem; justify-content: flex-end; align-items: center; margin-top: 1.3rem; }
++.stacked-form { display: grid; gap: 1.25rem; }
++.form-grid-2, .form-grid-3 { display: grid; gap: 1rem; }
++.form-grid-2 { grid-template-columns: repeat(2,minmax(0,1fr)); }.form-grid-3 { grid-template-columns: repeat(3,minmax(0,1fr)); }
++.scroll-box { max-height: 380px; overflow: auto; background: var(--tint-gray); border: 1px solid var(--border); border-radius: 16px; padding: 1.5rem; margin: 1.5rem 0; }
++.participant-mode .scroll-box p { font-size: 18px !important; }
++.dob-select { border: 0; padding: 0; margin: 1rem 0 1.5rem; }.dob-select legend { margin-bottom: .7rem; }
++.dob-select-row { display: flex; flex-wrap: wrap; gap: .8rem; }.dob-select-row label { display: grid; flex: 1; min-width: 100px; }
++/* Study team workspace */
++.admin-topbar { position: fixed; inset: 0 0 auto; height: 90px; z-index: 100; display: flex; gap: 1.1rem; align-items: center; padding: 1rem 1.75rem; border-top: 3px solid var(--ua-red); border-bottom: 1px solid var(--border); background: var(--surface); }
++.admin-topbar .scna-brand { flex: 0 1 290px; }.admin-topbar .scna-brand span { max-width: 240px; font-size: .8rem; }
++.admin-global-search { position: relative; flex: 1; max-width: 430px; min-width: 180px; }
++.admin-global-search > span { position: absolute; left: .8rem; top: .45rem; font-size: 1.5rem; color: var(--text-muted); }
++.admin-global-search input { padding-left: 2.4rem !important; background: var(--bg) !important; }
++.search-results { position: absolute; top: calc(100% + .5rem); left: 0; right: 0; background: var(--surface); border: 1px solid var(--border); box-shadow: var(--shadow-soft); border-radius: 14px; padding: .75rem; max-height: 360px; overflow: auto; }
++.search-results a { display: flex; justify-content: space-between; gap: 1rem; padding: .75rem; border-radius: 8px; text-decoration: none; }
++.search-results a:hover { background: var(--tint-blue); }.search-results p:empty { display: none; }.search-results span { color: var(--text-muted); font-size: .8rem; }
++.staff-identity { margin-left: auto; display: grid; gap: .2rem; justify-items: end; font-size: .8rem; overflow-wrap: anywhere; }
++.role-badge { padding: .2rem .7rem; border-radius: 99px; background: var(--tint-blue); color: var(--brand-navy); font-weight: 600; font-size: .75rem; }
++.admin-sidebar { position: fixed; top: 90px; bottom: 0; left: 0; width: 220px; background: var(--surface); border-right: 1px solid var(--border); padding: 1.5rem 1rem; display: flex; flex-direction: column; overflow-y: auto; z-index: 80; }
++.admin-sidebar nav { display: grid; gap: .2rem; }.admin-sidebar nav a { text-decoration: none; padding: .65rem 1rem; border-radius: 10px; color: var(--text-muted); font-size: .9rem; font-weight: 500; }
++.admin-sidebar nav a:hover { background: var(--tint-gray); color: var(--brand-navy); }
++.admin-sidebar nav a[aria-current=page] { background: var(--tint-blue); color: var(--brand-navy-dark); box-shadow: inset 3px 0 var(--action); font-weight: 600; }
++.nav-section-label { margin: 1rem 1rem .5rem; color: var(--text-muted); font-size: .75rem; font-weight: 600; text-transform: uppercase; letter-spacing: .08em; }
++.sidebar-foot { margin-top: auto; padding: 2rem 1rem 0; display: grid; gap: .4rem; font-size: .8rem; color: var(--text-muted); }
++.nav-toggle { display: none; }
++.admin-content { margin-left: 220px; padding: 124px 2rem 3rem; max-width: 1800px; }
++.workspace-mode .site-footer { margin-left: 220px; }.workspace-mode:has(form[action]) .site-footer { margin-left: 0; }
++.workspace-mode:has(.admin-login) .site-footer, .workspace-mode:not(:has(.admin-shell)) .site-footer { margin-left: 0; }
++.workspace-mode:not(:has(.admin-shell)) .page-container { max-width: 540px; margin: 4rem auto; border: 1px solid var(--border); padding: 2.5rem; border-radius: 24px; background: var(--surface); box-shadow: var(--shadow-soft); }
++.admin-stack, .admin-page-container { display: grid; gap: 1.5rem; min-width: 0; }
++.admin-panel { background: var(--surface); padding: 1.75rem; border: 1px solid var(--border); border-radius: 20px; box-shadow: 0 3px 16px rgba(30,58,95,.025); min-width: 0; }
++.admin-panel > h1:first-child { font-size: 1.9rem; }.admin-panel .page-subtitle { font-size: .95rem; }
++.dashboard-hero { background: var(--hero-gradient); color: white; border-radius: 24px; padding: 2.25rem; display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
++.dashboard-hero h1, .dashboard-hero p { color: white; }.dashboard-hero p { margin-bottom: 0; max-width: 640px; }.dashboard-hero .eyebrow { opacity: 1; font-size: .8rem; letter-spacing: .12em; text-transform: uppercase; font-weight: 600; margin-bottom: .8rem; }
++.dashboard-hero .btn { background: white; color: var(--brand-navy); border-color: white; white-space: nowrap; }
++.metric-grid { display: grid; grid-template-columns: repeat(5,minmax(0,1fr)); gap: 1rem; }
++.metric-card { padding: 1.3rem; background: var(--surface); border: 1px solid var(--border); border-radius: 18px; }
++.metric-card .metric-value { display: block; font-size: 2.15rem; font-weight: 600; color: var(--brand-navy); line-height: 1.2; margin: .7rem 0 .5rem; }
++.metric-card .metric-label { font-size: .875rem; color: var(--text-muted); }.metric-card .metric-caption { display: block; font-size: .8rem; color: var(--text-muted); }
++.metric-card a { text-decoration: none; }.metric-icon { width: 32px; height: 32px; border-radius: 9px; display: grid; place-items: center; background: var(--tint-blue); color: var(--brand-navy); }
++.admin-grid-2col, .admin-grid-2 { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 1.5rem; }.admin-nav-grid { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: .85rem; }
++.admin-nav-card { padding: 1.2rem; border: 1px solid var(--border); border-radius: 16px; text-decoration: none; background: var(--surface); }.admin-nav-card:hover { background: var(--tint-blue); }.admin-nav-card h2 { font-size: 1.05rem; margin-bottom: .5rem; }.admin-nav-card p { font-size: .875rem; margin: 0; color: var(--text-muted); }
++.admin-header-row, .panel-header-row { display: flex; justify-content: space-between; align-items: start; gap: 1rem; flex-wrap: wrap; margin-bottom: 1rem; }
++.admin-filter-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(190px,1fr)); gap: 1rem; align-items: end; margin: 1.5rem 0; }
++.table-wrapper { width: 100%; overflow-x: auto; border: 1px solid var(--border); border-radius: 14px; margin-top: 1rem; }
++.simple-table { width: 100%; border-collapse: collapse; font-size: .875rem; }
++.simple-table th { padding: 1rem; text-align: left; background: var(--tint-gray); color: var(--text-muted); font-weight: 600; white-space: nowrap; }
++.simple-table td { padding: 1.05rem 1rem; border-top: 1px solid var(--border); vertical-align: top; }.simple-table tr:hover td { background: var(--bg); }
++.simple-table tr.row-selected td { background: var(--tint-blue); }.simple-table .btn, .simple-table .pill-button { font-size: .8rem; padding: .4rem .75rem; min-height: 38px; }
++.simple-table td textarea { min-width: 160px; }.simple-table td p { margin-bottom: .5rem; }
++.breadcrumb { font-size: .875rem; margin-bottom: 1.2rem; }.breadcrumb a { text-decoration: none; }
++.chip-row, .pill-group, .filter-row, .table-actions { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
++.chip, .status-pill, .status-chip, .recording-status { display: inline-flex; gap: .35rem; align-items: center; padding: .25rem .65rem; border-radius: 99px; font-size: .8rem; font-weight: 500; border: 1px solid var(--border); color: var(--brand-navy); background: var(--tint-gray); white-space: nowrap; }
++.chip-available, .status-active, .recording-status-uploaded { color: var(--success-text); background: var(--success-bg); border-color: #B6D9C4; }
++.chip-assigned, .chip-used { color: var(--brand-navy); background: var(--tint-blue); }
++.chip-inactive, .status-inactive, .recording-status-permission { color: var(--text-muted); background: var(--tint-gray); }
++.chip-warning, .recording-status-failed { color: var(--error-text); background: var(--error-bg); border-color: #E8A5AE; }
++.chip-available::before, .status-active::before, .recording-status-uploaded::before { content: "✓"; }
++.status-inactive::before, .recording-status-permission::before { content: "○"; }
++.info-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(160px,1fr)); gap: 1rem; margin: 1.4rem 0; }.info-card { padding: 1rem; border: 1px solid var(--border); background: var(--bg); border-radius: 14px; }.info-label { font-size: .8rem; color: var(--text-muted); margin-bottom: .4rem; }.info-value { font-weight: 600; color: var(--brand-navy); overflow-wrap: anywhere; }
++.mini-progress { height: 8px; border-radius: 99px; overflow: hidden; background: var(--tint-gray); min-width: 60px; }.mini-progress-bar { height: 100%; background: var(--action); }
++.toast, .notice-success, .session-connection, .offline-banner { padding: .9rem 1.2rem; border-radius: 12px; border: 1px solid var(--border); margin-bottom: 1rem; }
++.toast-success, .notice-success { background: var(--success-bg); color: var(--success-text); }.toast-error { background: var(--error-bg); color: var(--error-text); }
++dialog { border: 1px solid var(--border); border-radius: 24px; background: var(--surface); color: var(--text); box-shadow: 0 24px 80px #0F213733; width: min(600px,calc(100% - 2rem)); padding: 2rem; max-height: 90vh; overflow: auto; }
++dialog::backdrop { background: #0F213780; }.dialog-heading { display: flex; justify-content: space-between; gap: 1rem; align-items: center; }.dialog-heading h2 { margin: 0; }.contact-dialog .study-contact-info { margin: 1.5rem 0; }.contact-dialog form { display: grid; gap: 1rem; }
++.icon-button { border: 0; border-radius: 50%; min-width: 40px; width: 40px; height: 40px; padding: 0; font-size: 1.5rem; }
++.modal-backdrop { position: fixed; inset: 0; background: #0F213780; z-index: 500; display: grid; place-items: center; padding: 1rem; }.modal { padding: 2rem; background: var(--surface); border: 1px solid var(--border); border-radius: 24px; max-width: 560px; width: 100%; max-height: 90vh; overflow-y: auto; }
++/* Patient camera, instructions and surveys share the same surfaces and controls. */
++.video-start-root { display: grid; gap: 1.5rem; text-align: left; }.video-start-root h1 { margin-bottom: 0; }.video-start-consent { border: 1px solid var(--border); border-radius: 18px; padding: 1.5rem; background: var(--tint-gray); }.video-start-consent p:last-child { margin-bottom: 0; }
++.video-start-buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }.video-start-buttons button { border-radius: 18px; min-height: 76px; border-width: 2px; font-weight: 600; }.video-start-buttons button[aria-pressed=true] { background: var(--tint-blue); border-color: var(--action); color: var(--brand-navy); }.video-start-buttons button[aria-pressed=true]::before { content: "✓"; }
++.video-start-video { width: 100%; max-height: 350px; aspect-ratio: 4/3; object-fit: cover; border-radius: 20px; background: var(--footer-bg); }.camera-preview-placeholder { min-height: 180px; display: grid; place-items: center; text-align: center; color: var(--text-muted); border: 1px dashed #A4B4C5; border-radius: 20px; background: var(--bg); }
++.instructions-root { display: grid; gap: 1.5rem; }.instructions-shell { display: grid; grid-template-columns: 280px minmax(0,1fr); gap: 1.5rem; align-items: start; }.instructions-island { position: sticky; top: 190px; display: grid; gap: 1rem; }.instructions-panel { background: var(--surface); border: 1px solid var(--border); border-radius: 24px; padding: 2rem; }.instructions-top-bar { display: flex; justify-content: flex-end; gap: .75rem; flex-wrap: wrap; }.instructions-layout { display: grid; grid-template-columns: 1.2fr 1fr; gap: 1.5rem; align-items: center; }.step-header { color: var(--text-muted); margin: 1rem 0; font-weight: 500; }.step-title { font-size: 1.8rem; }.step-body, .step-list { line-height: 1.8; }.step-list { padding-left: 1.5rem; }.instructions-image-frame { border-radius: 18px; overflow: hidden; background: var(--tint-gray); }.instructions-image { width: 100%; height: auto; object-fit: contain; }.code-panel { padding: 1.3rem; background: var(--surface); border: 1px solid var(--border); border-radius: 20px; }.code-panel-label { font-weight: 600; color: var(--brand-navy); }.code-value { font-size: 2rem; font-weight: 600; letter-spacing: .12em; color: var(--brand-navy); overflow-wrap: anywhere; }.code-hint { color: var(--text-muted); }
++.recording-widget { padding: 1.2rem; background: var(--surface); border: 1px solid var(--border); border-radius: 20px; }.recording-row { display: flex; gap: .6rem; align-items: start; }.recording-label { font-weight: 600; color: var(--brand-navy); }.recording-subtext { color: var(--text-muted); font-size: .875rem; }.recording-preview { margin-top: 1rem; border-radius: 14px; overflow: hidden; background: var(--footer-bg); }.recording-preview video { display: block; width: 100%; }.recording-message { margin-top: 1rem; }.recording-widget progress { margin-top: 1rem; height: 10px; }.recording-player video { display: block; width: 100%; max-height: 70vh; border-radius: 18px; background: var(--footer-bg); }.recording-badge { display: none; }
++.study-survey { color: var(--text); line-height: 1.7; }.survey-field { border: 1px solid var(--border); border-radius: 18px; padding: 1.4rem; margin: 1.5rem 0; }.survey-unanswered { border-left: 4px solid var(--brand-navy-light); }.survey-hint { color: var(--text-muted); margin: .75rem 0 0; }.survey-radio-stack { display: grid; gap: .75rem; }.survey-score-row, .radio-row { display: flex; flex-wrap: wrap; gap: .6rem; }.survey-radio-card { display: flex; align-items: center; gap: .75rem; border: 2px solid var(--border); border-radius: 14px; padding: .9rem 1rem; cursor: pointer; min-height: 56px; background: var(--surface); }.survey-radio-stack .survey-radio-card { width: 100%; }.survey-radio-card:has(input:checked) { background: var(--tint-blue); border-color: var(--action); }.survey-radio-card:focus-within { outline: var(--focus-outline); outline-offset: 2px; }
++.session-timeline { border-left: 2px solid var(--border); margin-left: .7rem; padding-left: 1.8rem; display: grid; gap: 1.5rem; }.session-timeline > article { position: relative; }.session-timeline > article::before { content: ""; position: absolute; top: 1.8rem; left: -2.35rem; width: 14px; height: 14px; border-radius: 50%; border: 3px solid var(--surface); background: var(--action); box-shadow: 0 0 0 1px var(--action); }
++.session-card { border: 1px solid var(--border); border-radius: 16px; padding: 1.2rem; margin-bottom: 1rem; }.session-log, .session-log-content { overflow-wrap: anywhere; }.session-log-meta { color: var(--text-muted); font-size: .875rem; }.session-card dl, .history-times { display: grid; grid-template-columns: repeat(auto-fit,minmax(160px,1fr)); gap: 1rem; }.session-card dt, .history-times dt { color: var(--text-muted); font-size: .875rem; }.session-card dd, .history-times dd { margin: .3rem 0 0; font-weight: 500; }details { border-top: 1px solid var(--border); padding-top: 1rem; margin-top: 1rem; }summary { color: var(--brand-navy); cursor: pointer; font-weight: 500; }
++.adherence-grid { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 1rem; }.adherence-grid strong { font-size: 1.7rem; display: block; color: var(--brand-navy); }.adherence-grid span { color: var(--text-muted); font-size: .875rem; }.schedule-dates { display: flex; gap: .5rem; flex-wrap: wrap; margin-top: 1rem; }
++/* Floating aids */
++.chat-widget-container { position: fixed; bottom: 1.2rem; right: 1.2rem; z-index: 120; }.chat-widget-toggle, .resource-dock-toggle { background: var(--brand-navy); color: white; border-color: var(--brand-navy); box-shadow: var(--shadow-soft); min-height: 48px; }
++.resource-dock { position: fixed; bottom: 1.2rem; left: 1.2rem; z-index: 120; }.chat-widget-panel, .resource-dock-panel { width: min(370px,calc(100vw - 2.4rem)); margin-bottom: .75rem; max-height: min(600px,75vh); background: var(--surface); border: 1px solid var(--border); border-radius: 20px; overflow: hidden; box-shadow: 0 12px 42px #0F21372B; display: flex; flex-direction: column; }.resource-dock-panel { width: min(340px,calc(100vw - 2.4rem)); }
++.chat-widget-header, .resource-dock-header { padding: 1rem; background: var(--brand-navy); color: white; display: flex; align-items: center; justify-content: space-between; gap: .5rem; }.chat-widget-close, .resource-dock-close { min-height: 36px; min-width: 36px; padding: .2rem; background: transparent; border-color: #FFFFFF80; color: white; }.chat-widget-title { font-weight: 600; }.chat-widget-mode { display: block; font-size: .8rem; }.chat-widget-body, .resource-dock-body { padding: 1rem; overflow-y: auto; }.chat-widget-empty, .resource-dock-subtitle { color: var(--text-muted); }.chat-widget-input { padding: 1rem; border-top: 1px solid var(--border); }.chat-send-button { margin-top: .5rem; }.chat-message { display: flex; margin-bottom: .75rem; }.chat-message-user { justify-content: flex-end; }.chat-message-bubble { padding: .75rem 1rem; border-radius: 16px; max-width: 92%; overflow-wrap: anywhere; }.chat-message-user .chat-message-bubble { background: var(--brand-navy); color: white; }.chat-message-assistant .chat-message-bubble { background: var(--tint-gray); color: var(--text); }.resource-dock-list { display: grid; gap: .75rem; padding-left: 1.25rem; }.chat-widget-dot, .chat-typing-dot { display: none; }.chat-typing::after { content: "…"; }
++/* High contrast retains all text labels and form affordances. */
++html[data-contrast=high] { --bg: #fff; --surface: #fff; --text: #101820; --text-muted: #253746; --border: #536779; --tint-gray: #EDF1F4; --tint-blue: #E3EFF6; --action: #075C55; --brand-navy: #102F4D; --brand-navy-dark: #0B2238; }
++html[data-contrast=high] :is(.admin-panel, .survey-field, .scroll-box, .video-start-consent, input, select, textarea) { border-color: #536779; }
++@media (max-width: 1150px) { .admin-topbar .scna-brand span { display: none; }.admin-topbar .scna-brand { flex-basis: 130px; }.metric-grid { grid-template-columns: repeat(3,minmax(0,1fr)); }.instructions-layout { grid-template-columns: 1fr; }.instructions-image-frame { max-width: 440px; margin: auto; }.admin-nav-grid { grid-template-columns: repeat(2,minmax(0,1fr)); } }
++@media (max-width: 800px) { .site-header-inner { padding: .9rem 1rem; flex-wrap: wrap; gap: .9rem; }.header-actions { width: 100%; justify-content: space-between; }.patient-progress { padding: .3rem 1rem .8rem; }.patient-progress li { flex-direction: column; text-align: center; flex: 1; font-size: .7rem; gap: .35rem; }.progress-marker { width: 24px; height: 24px; }.participant-mode .page-container { margin: 1.25rem 1rem 2rem; padding: 1.5rem; }.participant-mode .instructions-main .page-container { margin: 1rem 0 2rem; padding: 0 1rem; }.instructions-shell { grid-template-columns: 1fr; }.instructions-island { position: static; display: grid; grid-template-columns: 1fr 1fr; }.instructions-panel { padding: 1.5rem; }.admin-topbar { display: grid; grid-template-columns: 1fr auto auto auto; gap: .6rem; padding: .75rem 1rem; height: 140px; }.admin-global-search { grid-column: 1/-1; grid-row: 2; width: 100%; max-width: none; }.staff-identity > span:first-child { display: none; }.nav-toggle { display: inline-flex; }.admin-sidebar { top: 140px; transform: translateX(-100%); transition: transform .2s ease; box-shadow: var(--shadow-soft); }.admin-sidebar.is-open { transform: translateX(0); }.admin-content { margin-left: 0; padding: 166px 1rem 2rem; }.workspace-mode .site-footer { margin-left: 0; }.admin-grid-2col, .admin-grid-2, .admin-users-grid { grid-template-columns: 1fr; }.admin-panel { padding: 1.25rem; }.dashboard-hero { padding: 1.5rem; align-items: start; flex-direction: column; }.metric-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }.adherence-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }.form-grid-3 { grid-template-columns: 1fr; }.site-footer > div:first-child { flex-direction: column; text-align: center; }.site-footer { padding-bottom: 6rem; } }
++@media (max-width: 480px) { .scna-brand span { font-size: .75rem; }.brand-break { display: initial; }.site-header .btn { font-size: .9rem; padding: .6rem .8rem; }.patient-progress li { font-size: .65rem; }.patient-progress ol { gap: .25rem; }.form-grid-2 { grid-template-columns: 1fr; }.instructions-island { grid-template-columns: 1fr; }.admin-nav-grid { grid-template-columns: 1fr; }.metric-card { padding: 1rem; }.metric-card .metric-value { font-size: 1.8rem; }.admin-topbar .brand-mark { display: none; }.admin-topbar .scna-brand { min-width: 0; }.admin-topbar .btn { padding: .5rem .65rem; font-size: .8rem; }.role-badge { padding: .15rem .4rem; font-size: .7rem; }.participant-mode .page-container { padding: 1.25rem; }.survey-field { padding: 1rem; }.chat-widget-toggle, .resource-dock-toggle { padding: .6rem .8rem; font-size: .85rem; }.session-timeline { margin-left: 0; padding-left: 1rem; }.session-timeline > article::before { left: -1.55rem; } }
++@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; } }
+ 
+-html,
+-body {
+-  padding: 0;
+-  margin: 0;
+-  font-family: var(--font-poppins), sans-serif;
+-  background: var(--bg);
++/* Patient navigation remains readable at narrow widths; labels are never shrunk. */
++.participant-mode .patient-progress li { font-size: 1.125rem; }
++.participant-mode .site-footer { font-size: 1.125rem; }
++@media (max-width: 800px) {
++  .patient-progress li { flex-direction: row; flex: 0 0 auto; }
++  .patient-progress li:not(.current) > span:last-child { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0,0,0,0); }
++  .patient-progress li.current { flex: 1; justify-content: center; text-align: left; }
++  .participant-mode .site-header .btn { font-size: 1.125rem; }
++  .header-actions > .btn { flex: 1 1 150px; }
+ }
+-
+-.app-root {
+-  min-height: 100vh;
+-  display: flex;
+-  flex-direction: column;
++@media (max-width: 480px) {
++  .patient-progress .progress-marker { width: 22px; height: 22px; font-size: .8rem; }
++  .chat-widget-toggle, .resource-dock-toggle { max-width: calc(50vw - 24px); font-size: 1.125rem; }
+ }
+ 
+-.app-header {
+-  background: var(--ua-blue); /* was var(--primary) */
+-  color: #ffffff;
+-  padding: 1rem 1.5rem;
+-  font-size: 1.5rem;
+-  font-weight: 600;
+-}
++.patient-eyebrow { display: inline-block; color: var(--action); font-size: 1.125rem; font-weight: 600; margin-bottom: .5rem; }
++.camera-preview-card { border: 1px solid var(--border); border-radius: 20px; overflow: hidden; }
++.camera-preview-heading { display: flex; justify-content: space-between; align-items: center; gap: .75rem; padding: 1rem 1.25rem; background: var(--surface); }
++.camera-preview-heading h2 { margin: 0; font-size: 1.125rem; }.camera-state { color: var(--text-muted); font-size: 1.125rem; }.camera-state.is-ready { color: var(--success-text); }
++.camera-stage { position: relative; min-height: 230px; aspect-ratio: 16/8; background: var(--tint-gray); display: grid; place-items: center; overflow: hidden; }
++.camera-stage .video-start-video { display: none; width: 100%; height: 100%; max-height: none; aspect-ratio: auto; border-radius: 0; object-fit: cover; }
++.camera-stage .video-start-video.is-ready { display: block; }.camera-empty-state { text-align: center; color: var(--brand-navy-light); padding: 2rem; }.camera-empty-state svg { opacity: 1; margin-bottom: .5rem; }.camera-empty-state p { margin: 0; color: var(--text-muted); }
++.camera-choice-section h2 { margin-bottom: .75rem; }.camera-choice-section .video-start-consent { background: none; border: 0; padding: 0; margin-bottom: 1.25rem; }
++.video-start-buttons .camera-choice { justify-content: flex-start; padding: 1.1rem 1.4rem; }.video-start-buttons .camera-choice::before { content: none !important; }
++.choice-indicator { display: grid; place-items: center; width: 28px; height: 28px; border: 2px solid #8195A8; border-radius: 50%; margin-right: .5rem; font-size: 1.1rem; }
++.camera-choice[aria-pressed=true] .choice-indicator { background: var(--action); border-color: var(--action); color: white; }
++.camera-continue { border-top: 1px solid var(--border); padding-top: 1.5rem; display: flex; align-items: center; justify-content: space-between; gap: 1rem; }.camera-continue p { color: var(--text-muted); margin: 0; }.camera-continue .btn { min-width: 170px; }
++.notice-warning { border: 1px solid #D9B26C; padding: 1rem; border-radius: 14px; color: #704414; background: #FFF9ED; }
++@media(max-width: 480px) { .camera-preview-heading { align-items: start; flex-direction: column; }.camera-continue { align-items: stretch; flex-direction: column; }.camera-stage { aspect-ratio: 4/3; min-height: 190px; } }
+ 
+-.app-header-content {
+-  display: flex;
+-  align-items: center;
+-  gap: 0.75rem;
+-}
+-
+-.app-header-icon {
+-  border-radius: 999px;
+-  flex-shrink: 0;
+-}
+-
+-.app-main {
+-  flex: 1;
+-  display: flex;
+-  justify-content: center;
+-  padding: 1.5rem;
+-}
+-
+-.app-card {
+-  width: 100%;
+-  max-width: 900px;
+-  background: var(--card-bg);
+-  border-radius: 0.75rem;
+-  padding: 1.5rem;
+-  box-shadow: 0 10px 25px rgba(15, 23, 42, 0.08);
+-}
+-
+-.app-card:has(.instructions-root) {
+-  background: transparent;
+-  box-shadow: none;
+-  padding: 0;
+-  max-width: 1280px;
+-  width: 100%;
+-}
+-
+-/* Shared form styles */
+-
+-
+-
+-.page-title {
+-  font-size: 1.6rem;
+-  font-weight: 600;
+-  margin-bottom: 1rem;
+-}
+-
+-.page-subtitle {
+-  font-size: 0.95rem;
+-  color: #4b5563;
+-  margin-bottom: 1rem;
+-}
+-
+-.form-field {
+-  margin-bottom: 1.25rem;
+-  display: flex;
+-  flex-direction: column;
+-  gap: 0.35rem;
+-}
+-
+-.form-label {
+-  font-size: 1rem;
+-  font-weight: 500;
+-  display: flex;
+-  flex-direction: column;
+-  gap: 0.35rem;
+-}
+-
+-.form-error {
+-  color: #b91c1c;
+-  margin-top: -0.5rem;
+-  margin-bottom: 0.5rem;
+-  font-size: 0.95rem;
+-}
+-
+-.form-hint {
+-  display: block;
+-  margin-top: 0.35rem;
+-  font-size: 0.85rem;
+-  color: #6b7280;
+-}
+-
+-.form-input,
+-textarea {
+-  padding: 0.75rem 0.9rem;
+-  font-size: 1rem;
+-  border-radius: 0.5rem;
+-  border: 1px solid #d4d4d8;
+-  font-family: inherit;
+-}
+-
+-.form-input:focus,
+-textarea:focus {
+-  outline: none;
+-  border-color: var(--primary);
+-  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.25);
+-}
+-
+-.button-row {
+-  display: flex;
+-  justify-content: flex-end;
+-  gap: 0.75rem;
+-  margin-top: 1rem;
+-}
+-
+-.btn {
+-  padding: 0.75rem 1.4rem;
+-  font-size: 1rem;
+-  border-radius: 0.75rem;
+-  border: none;
+-  cursor: pointer;
+-}
+-
+-/* Buttons */
+-
+-.btn-primary {
+-  background: var(--ua-blue);
+-  color: #ffffff;
+-  border-radius: 0.75rem;
+-  border: none;
+-  cursor: pointer;
+-}
+-
+-.btn-outline {
+-  background: #ffffff;
+-  color: var(--ua-blue);
+-  border: 1px solid #e5e7eb;
+-  border-radius: 0.75rem;
+-  cursor: pointer;
+-}
+-
+-/* Consent scroll box */
+-
+-.scroll-box {
+-  max-height: 300px;
+-  overflow-y: auto;
+-  padding: 1rem;
+-  border-radius: 0.75rem;
+-  background: #f9fafb;
+-  border: 1px solid #e5e7eb;
+-  margin-bottom: 1rem;
+-}
+-
+-/* Video recording start */
+-
+-.video-start-root {
+-  display: flex;
+-  flex-direction: column;
+-  gap: 1.5rem;
+-  align-items: center;
+-  text-align: center;
+-}
+-
+-.video-start-header {
+-  width: 100%;
+-}
+-
+-.video-start-preview {
+-  width: 100%;
+-  max-width: 640px;
+-}
+-
+-.video-start-frame {
+-  position: relative;
+-  width: 100%;
+-  aspect-ratio: 4 / 3;
+-  border-radius: 1rem;
+-  overflow: hidden;
+-  background: #0f172a;
+-  border: 1px solid #1f2937;
+-}
+-
+-.video-start-video {
+-  width: 100%;
+-  height: 100%;
+-  display: block;
+-  object-fit: cover;
+-}
+-
+-.video-start-overlay {
+-  position: absolute;
+-  inset: 0;
+-  display: flex;
+-  align-items: center;
+-  justify-content: center;
+-  color: #ffffff;
+-  background: rgba(15, 23, 42, 0.65);
+-  font-size: 1.1rem;
+-  font-weight: 500;
+-}
+-
+-.video-start-error {
+-  margin-top: 0.75rem;
+-  color: #b91c1c;
+-  font-size: 0.95rem;
+-}
+-
+-.video-start-consent {
+-  width: 100%;
+-  max-width: 640px;
+-  text-align: left;
+-  background: #f9fafb;
+-  border: 1px solid #e5e7eb;
+-  border-radius: 0.75rem;
+-  padding: 1rem 1.25rem;
+-}
+-
+-.video-start-consent p {
+-  margin: 0 0 0.5rem;
+-  font-size: 1rem;
+-  line-height: 1.6;
+-}
+-
+-.video-start-buttons {
+-  display: flex;
+-  gap: 1rem;
+-  justify-content: center;
+-}
+-
+-.video-consent-button.is-active {
+-  box-shadow: 0 0 0 3px rgba(171, 5, 32, 0.25);
+-}
+-
+-.video-start-continue {
+-  width: 100%;
+-  justify-content: center;
+-}
+-
+-/* Instructions */
+-
+-/* Optional: accent color usage, e.g., for step headers or important text */
+-.step-header {
+-  font-size: 0.95rem;
+-  color: var(--accent); /* UA red for the step indicator */
+-  margin-bottom: 0.5rem;
+-}
+-
+-.step-title {
+-  font-size: 1.25rem;
+-  font-weight: 600;
+-  margin-bottom: 0.75rem;
+-}
+-
+-.step-body {
+-  font-size: 1.1rem;
+-  line-height: 1.7;
+-}
+-
+-/* Survey */
+-
+-.radio-row {
+-  display: flex;
+-  gap: 0.75rem;
+-  margin-top: 0.35rem;
+-}
+-
+-.radio-row label {
+-  display: flex;
+-  flex-direction: column;
+-  align-items: center;
+-  font-size: 0.9rem;
+-}
+-
+-/* === Instructions page === */
+-
+-.instructions-root {
+-  display: flex;
+-  flex-direction: column;
+-  gap: 1.25rem;
+-}
+-
+-.instructions-root .page-title {
+-  font-size: 2.4rem;
+-  margin-bottom: 0.75rem;
+-}
+-
+-.instructions-root .page-subtitle {
+-  font-size: 1.2rem;
+-  line-height: 1.7;
+-}
+-
+-.instructions-root .step-header {
+-  font-size: 1.2rem;
+-}
+-
+-.instructions-root .step-title {
+-  font-size: 1.8rem;
+-  margin-bottom: 1rem;
+-}
+-
+-.instructions-root .step-body {
+-  font-size: 1.4rem;
+-  line-height: 1.8;
+-}
+-
+-.instructions-root .step-list {
+-  font-size: 1.35rem;
+-  line-height: 1.8;
+-}
+-
+-.instructions-root .pill-button {
+-  font-size: 1.1rem;
+-  padding: 0.7rem 1.3rem;
+-}
+-
+-.instructions-root .btn {
+-  font-size: 1.1rem;
+-  padding: 0.85rem 1.5rem;
+-}
+-
+-.instructions-root .code-panel-label {
+-  font-size: 1.05rem;
+-}
+-
+-.instructions-root .code-panel-status {
+-  font-size: 1.2rem;
+-}
+-
+-.instructions-root .code-value {
+-  font-size: 2rem;
+-  letter-spacing: 0.22rem;
+-}
+-
+-.instructions-root .code-placeholder {
+-  font-size: 1.2rem;
+-}
+-
+-.instructions-root .code-hint {
+-  font-size: 1.1rem;
+-}
+-
+-.instructions-top-bar {
+-  display: flex;
+-  justify-content: flex-end;
+-  gap: 0.75rem;
+-  margin-bottom: 0.5rem;
+-}
+-
+-.pill-button {
+-  border-radius: 9999px;
+-  padding: 0.5rem 1rem;
+-  font-size: 0.9rem;
+-  border: 1px solid transparent;
+-  cursor: pointer;
+-  white-space: nowrap;
+-}
+-
+-.pill-button-primary {
+-  background-color: var(--primary);
+-  color: #ffffff;
+-  border-color: var(--primary);
+-}
+-
+-.pill-button-secondary {
+-  background-color: #ffffff;
+-  color: #111827;
+-  border-color: #e5e7eb;
+-}
+-
+-.pill-group {
+-  display: flex;
+-  gap: 0.4rem;
+-  flex-wrap: wrap;
+-}
+-
+-.instructions-header {
+-  display: flex;
+-  flex-direction: column;
+-  gap: 0.25rem;
+-}
+-
+-.instructions-shell {
+-  display: grid;
+-  grid-template-columns: 300px minmax(0, 1fr);
+-  gap: 2rem;
+-  align-items: start;
+-  padding: 0 1.5rem;
+-}
+-
+-.instructions-island {
+-  position: sticky;
+-  top: 1.5rem;
+-  width: 100%;
+-  background: #ffffff;
+-  border: 1px solid #e5e7eb;
+-  border-radius: 0.75rem;
+-  box-shadow: 0 10px 25px rgba(15, 23, 42, 0.08);
+-  padding: 0.75rem;
+-}
+-
+-.instructions-island .recording-widget {
+-  margin: 0;
+-  width: 100%;
+-  max-width: none;
+-  box-shadow: none;
+-  border: none;
+-  padding: 0;
+-}
+-
+-.instructions-panel {
+-  width: 100%;
+-  background: #ffffff;
+-  border-radius: 0.75rem;
+-  box-shadow: 0 10px 25px rgba(15, 23, 42, 0.08);
+-  padding: 1.5rem;
+-}
+-
+-.instructions-layout {
+-  display: flex;
+-  flex-direction: row;
+-  gap: 1.5rem;
+-  align-items: flex-start;
+-}
+-
+-.instructions-text {
+-  flex: 1 1 55%;
+-}
+-
+-.admin-users-grid {
+-  display: grid;
+-  grid-template-columns: 1.2fr 0.8fr;
+-  gap: 1rem;
+-}
+-
+-.admin-shell {
+-  background: var(--bg);
+-  min-height: 100vh;
+-  width: 100%;
+-}
+-
+-.admin-shell-inner {
+-  width: 100%;
+-  max-width: none;
+-  margin: 0 auto;
+-  padding: 1.5rem clamp(0.5rem, 1.5vw, 1.25rem);
+-  box-sizing: border-box;
+-  overflow-x: hidden;
+-}
+-
+-.admin-page-container {
+-  width: 100%;
+-  max-width: none;
+-  margin: 0 auto;
+-  padding: 1.5rem clamp(0.5rem, 1.5vw, 1.25rem);
+-  box-sizing: border-box;
+-}
+-
+-.admin-grid-2col {
+-  display: grid;
+-  width: 100%;
+-  grid-template-columns: repeat(auto-fit, minmax(500px, 1fr));
+-  gap: 1rem;
+-  align-items: flex-start;
+-}
+-
+-.admin-grid-2col > * {
+-  min-width: 0;
+-}
+-
+-.admin-panel {
+-  background: #fff;
+-  border: 1px solid #e5e7eb;
+-  border-radius: 0.75rem;
+-  padding: 1rem;
+-  min-width: 0;
+-  box-sizing: border-box;
+-  font-size: 1rem;
+-  line-height: 1.4;
+-}
+-
+-.admin-header-row {
+-  display: flex;
+-  justify-content: space-between;
+-  align-items: flex-start;
+-  gap: 1rem;
+-  flex-wrap: wrap;
+-}
+-
+-.admin-stack {
+-  display: flex;
+-  flex-direction: column;
+-  gap: 1rem;
+-}
+-
+-.admin-nav-grid {
+-  display: grid;
+-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+-  gap: 0.75rem;
+-  margin: 1rem 0 1.5rem;
+-}
+-
+-.admin-nav-card {
+-  display: block;
+-  padding: 0.9rem 1rem;
+-  border: 1px solid #e5e7eb;
+-  border-radius: 0.75rem;
+-  background: #f9fafb;
+-  color: inherit;
+-  text-decoration: none;
+-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+-}
+-
+-.admin-nav-card:hover {
+-  border-color: var(--ua-blue);
+-  box-shadow: 0 10px 25px rgba(15, 23, 42, 0.08);
+-}
+-
+-.admin-nav-card h2 {
+-  margin: 0 0 0.25rem 0;
+-}
+-
+-.admin-logout-bar {
+-  display: flex;
+-  justify-content: space-between;
+-  align-items: center;
+-  gap: 0.5rem;
+-  margin-bottom: 0.75rem;
+-}
+-
+-.admin-logout-brand {
+-  display: flex;
+-  align-items: center;
+-  gap: 0.5rem;
+-  font-weight: 600;
+-  color: var(--ua-blue);
+-}
+-
+-.admin-logout-links {
+-  display: flex;
+-  gap: 0.5rem;
+-  flex-wrap: wrap;
+-}
+-
+-.recording-player {
+-  margin-top: 1rem;
+-  background: #0f172a;
+-  border-radius: 0.75rem;
+-  padding: 0.5rem;
+-}
+-
+-.recording-player video {
+-  width: 100%;
+-  height: auto;
+-  display: block;
+-  border-radius: 0.5rem;
+-}
+-
+-.admin-logout-actions {
+-  display: flex;
+-  align-items: center;
+-  gap: 0.5rem;
+-  margin-left: auto;
+-}
+-
+-.admin-logout-text {
+-  font-size: 0.95rem;
+-  color: #4b5563;
+-}
+-
+-.admin-filter-grid {
+-  display: grid;
+-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+-  gap: 0.75rem;
+-  margin: 0.75rem 0 1.25rem;
+-}
+-
+-.session-card {
+-  border: 1px solid #e5e7eb;
+-  border-radius: 0.6rem;
+-  padding: 0.75rem;
+-  background: #f9fafb;
+-}
+-
+-.session-log {
+-  margin-top: 0.4rem;
+-}
+-
+-.session-log-meta {
+-  font-size: 0.85rem;
+-  color: #4b5563;
+-}
+-
+-.session-log-content {
+-  white-space: pre-wrap;
+-  margin-top: 0.25rem;
+-}
+-
+-.breadcrumb {
+-  margin-bottom: 0.75rem;
+-  font-size: 0.95rem;
+-}
+-
+-.section-title {
+-  font-size: 1.2rem;
+-  font-weight: 600;
+-  margin: 1rem 0 0.5rem;
+-}
+-
+-.stacked-form {
+-  display: flex;
+-  flex-direction: column;
+-  gap: 0.65rem;
+-}
+-
+-.form-grid-2 {
+-  display: grid;
+-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+-  gap: 0.75rem;
+-}
+-
+-.form-grid-3 {
+-  display: grid;
+-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+-  gap: 0.75rem;
+-}
+-
+-.table-wrapper {
+-  overflow: auto;
+-  border: 1px solid #e5e7eb;
+-  border-radius: 0.5rem;
+-}
+-
+-.simple-table {
+-  width: 100%;
+-  border-collapse: collapse;
+-}
+-
+-.simple-table th,
+-.simple-table td {
+-  padding: 0.55rem 0.7rem;
+-  border-bottom: 1px solid #e5e7eb;
+-  text-align: left;
+-}
+-
+-.row-selected {
+-  background: #f1f5f9;
+-}
+-
+-.chip-row {
+-  display: flex;
+-  flex-wrap: wrap;
+-  gap: 0.5rem;
+-  margin-bottom: 0.75rem;
+-}
+-
+-.panel-header-row {
+-  display: flex;
+-  align-items: center;
+-  justify-content: space-between;
+-  gap: 0.75rem;
+-  flex-wrap: wrap;
+-}
+-
+-.info-grid {
+-  display: grid;
+-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+-  gap: 0.75rem;
+-  margin: 0.5rem 0 1rem;
+-}
+-
+-.info-card {
+-  border: 1px solid #e5e7eb;
+-  border-radius: 0.6rem;
+-  padding: 0.75rem;
+-  background: #f9fafb;
+-}
+-
+-.info-label {
+-  font-size: 0.9rem;
+-  color: #6b7280;
+-}
+-
+-.info-value {
+-  font-size: 1rem;
+-  font-weight: 600;
+-  margin-top: 0.25rem;
+-}
+-
+-.chip {
+-  display: inline-flex;
+-  align-items: center;
+-  gap: 0.25rem;
+-  padding: 0.35rem 0.6rem;
+-  border-radius: 9999px;
+-  font-size: 0.9rem;
+-  border: 1px solid transparent;
+-}
+-
+-.chip-available {
+-  background: #ecfdf3;
+-  color: #166534;
+-  border-color: #bbf7d0;
+-}
+-
+-.chip-assigned {
+-  background: #eef2ff;
+-  color: #1d4ed8;
+-  border-color: #c7d2fe;
+-}
+-
+-.chip-used {
+-  background: #f3f4f6;
+-  color: #374151;
+-  border-color: #e5e7eb;
+-}
+-
+-.chip-inactive {
+-  background: #fef2f2;
+-  color: #b91c1c;
+-  border-color: #fecdd3;
+-}
+-
+-.chip-warning {
+-  background: #fff7ed;
+-  color: #9a3412;
+-  border-color: #fed7aa;
+-}
+-
+-.status-chip {
+-  display: inline-block;
+-  padding: 0.2rem 0.5rem;
+-  border-radius: 9999px;
+-  font-size: 0.85rem;
+-  border: 1px solid transparent;
+-}
+-
+-.status-pill {
+-  padding: 0.2rem 0.6rem;
+-  border-radius: 9999px;
+-  font-size: 0.85rem;
+-}
+-
+-.status-active {
+-  background: #ecfdf3;
+-  color: #166534;
+-}
+-
+-.status-inactive {
+-  background: #fef2f2;
+-  color: #b91c1c;
+-}
+-
+-.recording-status {
+-  display: inline-block;
+-  padding: 0.2rem 0.55rem;
+-  border-radius: 9999px;
+-  font-size: 0.85rem;
+-  border: 1px solid transparent;
+-}
+-
+-.recording-status-uploaded {
+-  background: #ecfdf3;
+-  color: #166534;
+-  border-color: #bbf7d0;
+-}
+-
+-.recording-status-failed {
+-  background: #fef2f2;
+-  color: #b91c1c;
+-  border-color: #fecdd3;
+-}
+-
+-.recording-status-permission {
+-  background: #fff7ed;
+-  color: #b45309;
+-  border-color: #fed7aa;
+-}
+-
+-.mini-progress {
+-  background: #e5e7eb;
+-  border-radius: 9999px;
+-  height: 6px;
+-  overflow: hidden;
+-}
+-
+-.mini-progress-bar {
+-  background: var(--ua-blue);
+-  height: 6px;
+-  border-radius: 9999px;
+-}
+-
+-.filter-row {
+-  display: flex;
+-  gap: 0.5rem;
+-  flex-wrap: wrap;
+-  margin-bottom: 0.75rem;
+-}
+-
+-.pill-button-danger {
+-  background: #fff5f5;
+-  color: #b91c1c;
+-  border: 1px solid #b91c1c;
+-}
+-
+-.table-wrapper.sticky-header table thead th {
+-  position: sticky;
+-  top: 0;
+-  background: #f9fafb;
+-  z-index: 1;
+-}
+-
+-.simple-table.zebra tbody tr:nth-child(odd) {
+-  background: #f9fafb;
+-}
+-
+-.toast {
+-  position: fixed;
+-  top: 1rem;
+-  right: 1rem;
+-  padding: 0.75rem 1rem;
+-  border-radius: 0.5rem;
+-  color: #fff;
+-  z-index: 50;
+-  box-shadow: 0 10px 25px rgba(0, 0, 0, 0.12);
+-}
+-
+-.toast-success {
+-  background: #16a34a;
+-}
+-
+-.toast-error {
+-  background: #b91c1c;
+-}
+-
+-.modal-backdrop {
+-  position: fixed;
+-  inset: 0;
+-  background: rgba(0, 0, 0, 0.4);
+-  display: flex;
+-  align-items: center;
+-  justify-content: center;
+-  z-index: 40;
+-  padding: 1rem;
+-}
+-
+-.modal {
+-  background: #fff;
+-  padding: 1rem;
+-  border-radius: 0.75rem;
+-  max-width: 420px;
+-  width: 100%;
+-  border: 1px solid #e5e7eb;
+-  box-shadow: 0 20px 40px rgba(0, 0, 0, 0.15);
+-}
+-
+-.btn-danger {
+-  background: #b91c1c;
+-  color: #fff;
+-}
+-
+-.table-actions {
+-  display: flex;
+-  gap: 0.35rem;
+-}
+-
+-.calendar-grid {
+-  display: grid;
+-  grid-template-columns: repeat(auto-fit, minmax(70px, 1fr));
+-  gap: 0.4rem;
+-}
+-
+-.calendar-cell {
+-  border: 1px solid #e5e7eb;
+-  border-radius: 0.5rem;
+-  padding: 0.5rem;
+-  min-height: 70px;
+-  background: #ffffff;
+-}
+-
+-.calendar-cell-active {
+-  border-color: var(--ua-blue);
+-  box-shadow: 0 6px 15px rgba(12, 35, 75, 0.1);
+-}
+-
+-.calendar-date {
+-  font-weight: 600;
+-  margin-bottom: 0.25rem;
+-}
+-
+-.calendar-tags {
+-  display: flex;
+-  flex-direction: column;
+-  gap: 0.15rem;
+-}
+-
+-.calendar-tag {
+-  background: #e0e7ff;
+-  color: #1e3a8a;
+-  padding: 0.1rem 0.3rem;
+-  border-radius: 0.35rem;
+-  font-size: 0.75rem;
+-  display: inline-block;
+-}
+-
+-.code-panel {
+-  margin-top: 1rem;
+-  border: 1px solid #e5e7eb;
+-  border-radius: 0.75rem;
+-  padding: 1rem;
+-  background: #f9fafb;
+-}
+-
+-.code-panel-header {
+-  display: flex;
+-  justify-content: space-between;
+-  align-items: center;
+-  gap: 0.75rem;
+-}
+-
+-.code-panel-label {
+-  font-size: 0.95rem;
+-  color: #4b5563;
+-  margin: 0;
+-}
+-
+-.code-panel-status {
+-  margin: 0.2rem 0 0;
+-  font-size: 1rem;
+-  font-weight: 600;
+-  color: var(--ua-blue);
+-}
+-
+-.code-panel-body {
+-  margin-top: 0.75rem;
+-}
+-
+-.code-value {
+-  font-size: 1.6rem;
+-  font-weight: 700;
+-  letter-spacing: 0.18rem;
+-  color: var(--ua-blue);
+-}
+-
+-.code-placeholder {
+-  font-size: 1rem;
+-  color: #6b7280;
+-}
+-
+-.code-hint {
+-  margin-top: 0.4rem;
+-  font-size: 0.95rem;
+-  color: #374151;
+-}
+-
+-.instructions-image-wrapper {
+-  flex: 1 1 45%;
+-  display: flex;
+-  justify-content: center;
+-}
+-
+-.instructions-image-frame {
+-  position: relative;
+-  width: 100%;
+-  max-width: 360px;
+-  aspect-ratio: 4 / 3;
+-  border-radius: 0.75rem;
+-  overflow: hidden;
+-  background: #f3f4f6;
+-  border: 1px solid #e5e7eb;
+-}
+-
+-.instructions-image {
+-  object-fit: contain;
+-}
+-
+-/* Step text styles */
+-
+-.step-list {
+-  margin-top: 0.75rem;
+-  padding-left: 1.25rem;
+-  font-size: 1.05rem;
+-  line-height: 1.7;
+-}
+-
+-.step-list li {
+-  margin-bottom: 0.35rem;
+-}
+-
+-.recording-widget {
+-  position: static;
+-  width: 100%;
+-  max-width: 320px;
+-  margin: 1rem 0;
+-  background: #ffffff;
+-  border: 1px solid #e5e7eb;
+-  border-radius: 0.75rem;
+-  box-shadow: 0 10px 25px rgba(15, 23, 42, 0.12);
+-  padding: 0.75rem;
+-  z-index: 30;
+-}
+-
+-.recording-row {
+-  display: flex;
+-  align-items: center;
+-  gap: 0.5rem;
+-}
+-
+-.recording-badge {
+-  width: 12px;
+-  height: 12px;
+-  border-radius: 999px;
+-  display: inline-block;
+-}
+-
+-.recording-badge-on {
+-  background: #b91c1c;
+-  box-shadow: 0 0 0 6px rgba(185, 28, 28, 0.15);
+-}
+-
+-.recording-badge-off {
+-  background: #f59e0b;
+-}
+-
+-.recording-badge-idle {
+-  background: #9ca3af;
+-}
+-
+-.recording-label {
+-  font-weight: 700;
+-  color: #0f172a;
+-}
+-
+-.recording-subtext {
+-  font-size: 0.9rem;
+-  color: #4b5563;
+-}
+-
+-.recording-preview {
+-  margin-top: 0.5rem;
+-  border-radius: 0.5rem;
+-  overflow: hidden;
+-  background: #0f172a;
+-  border: 1px solid #e5e7eb;
+-}
+-
+-.recording-preview video {
+-  width: 100%;
+-  height: auto;
+-  display: block;
+-}
+-
+-.recording-message {
+-  margin-top: 0.4rem;
+-  font-size: 0.95rem;
+-  color: #0f172a;
+-}
+-
+-@media (min-width: 1200px) {
+-  .admin-users-grid {
+-    grid-template-columns: 1fr 1fr;
+-  }
++.camera-stage { min-height: 160px; height: 190px; aspect-ratio: auto; }
++.camera-stage:has(video) { height: auto; min-height: 230px; aspect-ratio: 16/8; }
++@media(max-width: 800px) {
++  .camera-page .patient-page-heading { order: 1; }
++  .camera-page .camera-choice-section { order: 2; }
++  .camera-page .camera-preview-card { order: 3; }
++  .camera-page > p { order: 4; }
++  .camera-page .camera-continue { order: 5; }
++  .camera-stage { height: 140px; min-height: 140px; }
++  .camera-stage:has(video) { aspect-ratio: 4/3; min-height: 190px; }
+ }
+-
+-/* Responsive layout for smaller screens */
+-@media (max-width: 768px) {
+-  .instructions-layout {
+-    flex-direction: column;
+-  }
+-
+-  .instructions-shell {
+-    grid-template-columns: 1fr;
+-  }
+-
+-  .instructions-island {
+-    position: static;
+-    width: 100%;
+-  }
+-
+-  .instructions-top-bar {
+-    flex-direction: column-reverse;
+-    align-items: stretch;
+-  }
+-
+-  .pill-button {
+-    width: 100%;
+-    text-align: center;
+-  }
+-
+-  .recording-widget {
+-    position: static;
+-    width: 100%;
+-    max-width: none;
+-    margin: 1rem 0;
+-  }
+-
+-  .admin-users-grid {
+-    grid-template-columns: 1fr;
+-  }
+-
+-  .admin-grid-2col {
+-    grid-template-columns: 1fr;
+-  }
+-}
+-
+-
+-/* Footer */
+-.app-footer {
+-  border-top: 1px solid #e5e7eb;
+-  padding: 0.75rem 1.5rem;
+-  background: #ffffff;
+-  display: flex;
+-  justify-content: center;
+-}
+-
+-.app-footer-inner {
+-  width: 100%;
+-  max-width: 900px;
+-  display: flex;
+-  align-items: center;
+-  gap: 0.75rem;
+-}
+-
+-.app-footer-logo {
+-  position: relative;
+-  width: 212px;
+-  height: 40px; /* tweak depending on logo aspect ratio */
+-  flex-shrink: 0;
+-}
+-
+-.app-footer-text {
+-  display: flex;
+-  flex-direction: column;
+-  gap: 0.15rem;
+-  color: #4b5563;
+-}
+-
+-.app-footer-title {
+-  font-size: 0.95rem;
+-  font-weight: 600;
+-  color: #111827;
+-}
+-
+-.app-footer-subtitle {
+-  font-size: 0.85rem;
+-}
+-
+-/* Mobile: allow text to wrap nicely under logo */
+-@media (max-width: 640px) {
+-  .app-footer-inner {
+-    flex-direction: row;
+-    align-items: center;
+-  }
+-
+-  .app-footer-subtitle {
+-    font-size: 0.8rem;
+-  }
+-}
+-
+-/* === Chat widget === */
+-
+-.chat-widget-container {
+-  position: fixed;
+-  right: 1.5rem;
+-  bottom: 1.5rem;
+-  z-index: 40;
+-}
+-
+-.chat-widget-toggle {
+-  background: var(--ua-red);
+-  color: #ffffff;
+-  border-radius: 9999px;
+-  border: 1px solid #8b041a;
+-  padding: 0.9rem 1.7rem;
+-  font-size: 1.15rem;
+-  font-weight: 600;
+-  cursor: pointer;
+-  box-shadow: 0 12px 24px rgba(171, 5, 32, 0.35);
+-}
+-
+-.resource-dock {
+-  position: fixed;
+-  left: 1.5rem;
+-  bottom: 1.5rem;
+-  z-index: 40;
+-}
+-
+-.resource-dock-toggle {
+-  background: #ffffff;
+-  color: var(--ua-blue);
+-  border-radius: 9999px;
+-  border: 2px solid var(--ua-blue);
+-  padding: 0.8rem 1.4rem;
+-  font-size: 1rem;
+-  font-weight: 600;
+-  cursor: pointer;
+-  box-shadow: 0 10px 20px rgba(15, 23, 42, 0.18);
+-}
+-
+-.resource-dock-panel {
+-  width: 320px;
+-  background: #ffffff;
+-  border-radius: 0.75rem;
+-  box-shadow: 0 18px 35px rgba(15, 23, 42, 0.2);
+-  border: 1px solid #e5e7eb;
+-  overflow: hidden;
+-  margin-bottom: 0.75rem;
+-}
+-
+-.resource-dock-header {
+-  background: var(--ua-blue);
+-  color: #ffffff;
+-  padding: 0.75rem 1rem;
+-  display: flex;
+-  justify-content: space-between;
+-  align-items: center;
+-  font-weight: 600;
+-}
+-
+-.resource-dock-close {
+-  background: transparent;
+-  border: none;
+-  color: #ffffff;
+-  font-size: 1rem;
+-  cursor: pointer;
+-}
+-
+-.resource-dock-body {
+-  padding: 0.9rem 1rem 1rem;
+-}
+-
+-.resource-dock-subtitle {
+-  margin: 0 0 0.75rem;
+-  font-size: 0.95rem;
+-  color: #4b5563;
+-}
+-
+-.resource-dock-list {
+-  list-style: none;
+-  padding: 0;
+-  margin: 0;
+-  display: grid;
+-  gap: 0.5rem;
+-}
+-
+-.resource-dock-list a {
+-  display: block;
+-  text-decoration: none;
+-  color: var(--ua-blue);
+-  font-weight: 600;
+-  padding: 0.5rem 0.6rem;
+-  border-radius: 0.5rem;
+-  background: #f8fafc;
+-  border: 1px solid #e5e7eb;
+-}
+-
+-.resource-dock-list a:hover {
+-  border-color: var(--ua-blue);
+-  background: #eef2ff;
+-}
+-
+-.chat-widget-panel {
+-  width: 320px;
+-  max-height: 420px;
+-  background: #ffffff;
+-  border-radius: 0.75rem;
+-  box-shadow: 0 18px 35px rgba(15, 23, 42, 0.25);
+-  display: flex;
+-  flex-direction: column;
+-  overflow: hidden;
+-  margin-bottom: 0.75rem;
+-}
+-
+-.chat-widget-header {
+-  background: var(--ua-blue);
+-  color: #ffffff;
+-  padding: 0.75rem 1rem;
+-  display: flex;
+-  align-items: center;
+-  justify-content: space-between;
+-  font-size: 1.05rem;
+-  font-weight: 600;
+-}
+-
+-.chat-widget-title {
+-  display: flex;
+-  flex-direction: column;
+-  gap: 0.2rem;
+-}
+-
+-.chat-widget-mode {
+-  display: inline-flex;
+-  align-items: center;
+-  gap: 0.35rem;
+-  font-size: 0.78rem;
+-  color: #e0f2fe;
+-  background: rgba(255, 255, 255, 0.08);
+-  padding: 0.15rem 0.55rem;
+-  border-radius: 9999px;
+-  width: fit-content;
+-}
+-
+-.chat-widget-dot {
+-  width: 8px;
+-  height: 8px;
+-  border-radius: 50%;
+-  background: #a7f3d0;
+-  box-shadow: 0 0 0 6px rgba(167, 243, 208, 0.25);
+-}
+-
+-.chat-widget-close {
+-  background: transparent;
+-  border: none;
+-  color: #ffffff;
+-  cursor: pointer;
+-  font-size: 1rem;
+-}
+-
+-.chat-widget-body {
+-  flex: 1;
+-  padding: 0.75rem;
+-  overflow-y: auto;
+-  background: #f9fafb;
+-}
+-
+-.chat-widget-empty {
+-  font-size: 0.9rem;
+-  color: #6b7280;
+-}
+-
+-.chat-widget-input {
+-  border-top: 1px solid #e5e7eb;
+-  padding: 0.6rem;
+-  display: flex;
+-  flex-direction: column;
+-  gap: 0.4rem;
+-  background: #ffffff;
+-}
+-
+-.chat-widget-input textarea {
+-  width: 100%;
+-  resize: none;
+-  font-size: 0.95rem;
+-  padding: 0.45rem 0.6rem;
+-  border-radius: 0.5rem;
+-  border: 1px solid #d4d4d8;
+-  font-family: inherit;
+-  box-sizing: border-box;
+-}
+-
+-.chat-widget-input textarea:focus {
+-  outline: none;
+-  border-color: var(--ua-blue);
+-  box-shadow: 0 0 0 2px rgba(12, 35, 75, 0.25);
+-}
+-
+-.chat-send-button {
+-  align-self: flex-end;
+-  padding-inline: 1rem;
+-  padding-block: 0.4rem;
+-  font-size: 0.9rem;
+-}
+-
+-/* Messages */
+-
+-.chat-message {
+-  margin-bottom: 0.4rem;
+-  display: flex;
+-}
+-
+-.chat-message-user {
+-  justify-content: flex-end;
+-}
+-
+-.chat-message-assistant {
+-  justify-content: flex-start;
+-}
+-
+-.chat-message-bubble {
+-  max-width: 85%;
+-  padding: 0.45rem 0.65rem;
+-  border-radius: 0.75rem;
+-  font-size: 0.9rem;
+-  line-height: 1.35;
+-}
+-
+-.chat-typing {
+-  display: inline-flex;
+-  align-items: center;
+-  gap: 0.25rem;
+-  min-width: 2.5rem;
+-  justify-content: center;
+-}
+-
+-.chat-typing-dot {
+-  width: 6px;
+-  height: 6px;
+-  border-radius: 50%;
+-  background: currentColor;
+-  opacity: 0.35;
+-  animation: chat-typing 1s infinite ease-in-out;
+-}
+-
+-.chat-typing-dot:nth-child(2) {
+-  animation-delay: 0.15s;
+-}
+-
+-.chat-typing-dot:nth-child(3) {
+-  animation-delay: 0.3s;
+-}
+-
+-@keyframes chat-typing {
+-  0%,
+-  100% {
+-    transform: translateY(0);
+-    opacity: 0.35;
+-  }
+-  50% {
+-    transform: translateY(-3px);
+-    opacity: 0.85;
+-  }
+-}
+-
+-.chat-message-user .chat-message-bubble {
+-  background: var(--ua-blue);
+-  color: #ffffff;
+-  border-bottom-right-radius: 0.15rem;
+-}
+-
+-.chat-message-assistant .chat-message-bubble {
+-  background: #e5e7eb;
+-  color: #111827;
+-  border-bottom-left-radius: 0.15rem;
+-}
+-
+-.chat-error {
+-  margin-top: 0.5rem;
+-  font-size: 0.85rem;
+-  color: #b91c1c;
+-}
+-
+-/* Phase 1 foundation; full component restyling follows in Phase 4. */
+-html, body, button, input, select, textarea {
+-  font-family: var(--font-poppins), sans-serif;
+-}
+-:focus-visible {
+-  outline: var(--focus-outline) !important;
+-  outline-offset: 3px;
+-}
+-@media (prefers-reduced-motion: reduce) {
+-  *, *::before, *::after {
+-    animation-duration: 0.01ms !important;
+-    animation-iteration-count: 1 !important;
+-    transition-duration: 0.01ms !important;
+-    scroll-behavior: auto !important;
+-  }
+-}
+-
+-.study-survey { font-size: 18px; color: var(--text); line-height: 1.6; }
+-.study-survey .page-title { font-weight: 600; }
+-.study-survey .page-subtitle, .study-survey .form-label, .study-survey .form-input, .study-survey .btn { font-size: 18px; }
+-.study-survey .form-error { color: var(--error-text); font-size: 18px; }
+-.survey-field { border: 1px solid var(--border); border-radius: 16px; padding: 1rem; margin: 1rem 0; min-width: 0; }
+-.survey-field legend { font-weight: 600; }
+-.survey-unanswered { border: 2px solid var(--brand-navy-light); }
+-.survey-hint { color: var(--text-muted); margin-bottom: 0; }
+-.survey-radio-stack { display: grid; gap: .75rem; }
+-.survey-score-row { display: flex; flex-wrap: wrap; gap: .5rem; }
+-.survey-radio-card { display: flex; align-items: center; gap: .75rem; border: 2px solid var(--border); border-radius: 16px; padding: .9rem; cursor: pointer; min-height: 48px; box-sizing: border-box; background: white; }
+-.survey-radio-stack .survey-radio-card { width: 100%; }
+-.survey-radio-card:has(input:checked) { border-color: var(--action); background: var(--tint-blue); }
+-.survey-radio-card input { width: 22px; height: 22px; flex-shrink: 0; accent-color: var(--action); }
+-.study-survey button:disabled { cursor: not-allowed; opacity: 1; background: var(--tint-gray); color: var(--text-muted); }
+-
+-.dob-select { border: 0; padding: 0; margin: 1rem 0; }
+-.dob-select-row { display: flex; flex-wrap: wrap; gap: 1rem; }
+-.dob-select-row label { display: grid; gap: .4rem; flex: 1; min-width: 100px; }
+-.dob-select select { min-height: 48px; padding: .7rem; font-size: 18px; border: 1px solid var(--border); border-radius: 12px; }
++@media(max-width: 800px) { .admin-sidebar:not(.is-open) { visibility: hidden; } .admin-sidebar.is-open { visibility: visible; } }
++.chat-widget-container, .resource-dock, .chat-widget-input textarea, .chat-widget-mode { font-size: 1.125rem; }
+diff --git a/src/app/consent/page.tsx b/src/app/consent/page.tsx
+--- a/src/app/consent/page.tsx
++++ b/src/app/consent/page.tsx
+@@ -31,7 +31,7 @@
+         to agree.
+       </p>
+ 
+-      <div className="scroll-box">
++      <div className="scroll-box" tabIndex={0} aria-label="Consent information">
+         {CONSENT_TEXT.split("\n").map((line, idx) =>
+           line.trim() ? (
+             <p key={idx} style={{ marginBottom: "0.5rem", fontSize: "1.05rem" }}>
+diff --git a/src/app/instructions/page.tsx b/src/app/instructions/page.tsx
+--- a/src/app/instructions/page.tsx
++++ b/src/app/instructions/page.tsx
+@@ -125,6 +125,8 @@
+ const START_STIM_INDEX = 9; // zero-based index: Step 10
+ 
+ export default function InstructionsPage() {
++  const [progressLoaded, setProgressLoaded] = useState(false);
++  const [failedStep, setFailedStep] = useState<number | null>(null);
+   const [currentStep, setCurrentStep] = useState(0);
+   const router = useRouter();
+   const [codeStatus, setCodeStatus] = useState<{
+@@ -157,31 +159,44 @@
+   const isRecordingActive = recordingLatched && recordingAllowed;
+ 
+   const enterStep = async (index: number) => {
+-    if (index === START_STIM_INDEX) {
+-      setSavingStep(true); setStepError(null);
+-      try {
+-        const response = await fetch("/api/patient/session", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ event: "STIMULATION" }) });
+-        if (!response.ok) throw new Error((await response.json()).error || "Unable to save session progress.");
+-      } catch (error) { setStepError((error as Error).message); return; }
+-      finally { setSavingStep(false); }
+-    }
+-    setCurrentStep(index);
++    if (savingStep || finishing) return;
++    setSavingStep(true); setStepError(null); setFailedStep(index);
++    try {
++      const response = await fetch("/api/patient/session", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ event: "STEP", step: index }) });
++      if (!response.ok) throw new Error((await response.json()).error || "Unable to save session progress.");
++      setCurrentStep(index); setFailedStep(null);
++    } catch (error) { setStepError((error as Error).message); }
++    finally { setSavingStep(false); }
+   };
++  const finishInstructions = async () => {
++    setSavingStep(true); setStepError(null);
++    try {
++      const response = await fetch("/api/patient/session", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ event: "FINISH" }) });
++      if (!response.ok) throw new Error((await response.json()).error || "Unable to save session progress.");
++      router.replace("/survey");
++    } catch (error) { setStepError((error as Error).message); setFinishing(false); }
++    finally { setSavingStep(false); }
++  };
+   const goNext = async () => {
+-    if (checking || savingStep || finishing) return;
++    if (checking || !progressLoaded || savingStep || finishing) return;
+     if (!isLast) await enterStep(currentStep + 1);
+-    else if (!recordingAllowed) router.replace("/survey");
++    else if (!recordingAllowed || !recordingLatched) await finishInstructions();
+     else { setFinishing(true); setRecordingLatched(false); }
+   };
+-  useEffect(() => {
+-    fetch("/api/patient/session", { cache: "no-store" }).then((response) => response.json()).then((session) => setRecordingAllowed(session.videoConsent === true)).catch(() => setRecordingAllowed(false));
+-  }, []);
+-
+-  const goBack = () => {
+-    if (!isFirst) {
+-      setCurrentStep((prev) => prev - 1);
+-    }
++  const loadProgress = async () => {
++    setStepError(null);
++    try {
++      const response = await fetch("/api/patient/session", { cache: "no-store" });
++      const session = await response.json();
++      if (!response.ok) throw new Error(session.error || "Unable to load session.");
++      if (session.resumePath !== "/instructions") { router.replace(session.resumePath || "/consent"); return; }
++      setCurrentStep(session.instructionStep ?? 0); setRecordingAllowed(session.videoConsent === true); setProgressLoaded(true);
++    } catch (error) { setStepError((error as Error).message); }
+   };
++  useEffect(() => { void loadProgress(); /* Load server-owned progress once per page visit. */
++    // eslint-disable-next-line react-hooks/exhaustive-deps
++  }, []);
++  const goBack = () => { if (!isFirst) void enterStep(currentStep - 1); };
+ 
+   const skipToStartStimulation = () => {
+     void enterStep(START_STIM_INDEX);
+@@ -311,13 +326,15 @@
+       </div>
+     );
+   };
++
++  if (!progressLoaded) return <section className="instructions-panel"><h1>Instructions</h1>{stepError ? <><p role="alert">{stepError}</p><button onClick={loadProgress}>Retry</button></> : <p role="status">Loading your session…</p>}</section>;
+ 
+   return (
+     <div className="instructions-root">
+       {contactResult && <p role="status">{contactResult}</p>}
+       <div className="instructions-shell">
+         <aside className="instructions-island">
+-          <RecordingWidget active={isRecordingActive && !checking} preview={recordingAllowed && !checking} onFinished={() => { if (finishing) router.replace("/survey"); }} />
++          <RecordingWidget active={isRecordingActive && !checking} preview={recordingAllowed && !checking} onFinished={() => { if (finishing) void finishInstructions(); }} />
+         </aside>
+ 
+         <div className="instructions-panel">
+@@ -342,7 +359,7 @@
+ 
+           <div className="instructions-header">
+             <h1 className="page-title">tDCS Instructions</h1>
+-            {stepError && <p role="alert">⚠ {stepError} <button onClick={() => enterStep(START_STIM_INDEX)}>Retry</button></p>}
++            {stepError && <p role="alert">⚠ {stepError} <button onClick={() => failedStep !== null ? enterStep(failedStep) : finishInstructions()}>Retry</button></p>}
+             {finishing && <p role="status">Finishing the recording before opening the survey…</p>}
+             <p className="step-header">
+               Step {currentStep + 1} of {STEPS.length}
+@@ -385,7 +402,7 @@
+             <button
+               type="button"
+               className="btn btn-outline"
+-              disabled={isFirst}
++              disabled={isFirst || savingStep || finishing}
+               onClick={goBack}
+             >
+               Back
+diff --git a/src/app/video-recording-start/page.tsx b/src/app/video-recording-start/page.tsx
+--- a/src/app/video-recording-start/page.tsx
++++ b/src/app/video-recording-start/page.tsx
+@@ -9,20 +9,25 @@
+   const [choice, setChoice] = useState<boolean | null>(null);
+   const [error, setError] = useState<string | null>(null);
+   const [cameraError, setCameraError] = useState<string | null>(null);
++  const [cameraReady, setCameraReady] = useState(false);
++  const [cameraStarting, setCameraStarting] = useState(false);
+   const [saving, setSaving] = useState(false);
+   const videoRef = useRef<HTMLVideoElement | null>(null);
+   useEffect(() => {
+     if (choice !== true || checking) return;
+-    if (!navigator.mediaDevices?.getUserMedia) { setCameraError("Camera unavailable. You can continue without a recording."); return; }
+     let cancelled = false;
+     let stream: MediaStream | null = null;
+-    navigator.mediaDevices.getUserMedia({ video: true, audio: false }).then((result) => {
++    Promise.resolve().then(async () => {
++      if (!navigator.mediaDevices?.getUserMedia) throw new Error("Camera unavailable");
++      const result = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+       if (cancelled) { result.getTracks().forEach((track) => track.stop()); return; }
+       stream = result;
+       if (videoRef.current) videoRef.current.srcObject = result;
+-    }).catch(() => { if (!cancelled) setCameraError("Camera unavailable. You can continue without a recording."); });
++      setCameraReady(true); setCameraStarting(false);
++    }).catch(() => { if (!cancelled) { setCameraReady(false); setCameraStarting(false); setCameraError("Camera unavailable. You can continue without a recording."); } });
+     return () => { cancelled = true; stream?.getTracks().forEach((track) => track.stop()); };
+   }, [choice, checking]);
++  const choose = (value: boolean) => { if (value === choice) return; setChoice(value); setCameraError(null); setCameraReady(false); setCameraStarting(value); };
+   const save = async () => {
+     setSaving(true); setError(null);
+     try {
+@@ -32,20 +37,23 @@
+     } catch (error) { setError((error as Error).message); }
+     finally { setSaving(false); }
+   };
+-  return <div className="video-start-root"><h1 className="page-title">Video Recording Check</h1>
+-        <div className="video-start-consent">
+-      {VIDEO_CONSENT_TEXT.trim().split("\n").filter((line) => line.trim()).map((line, i) => (
+-        <p key={i}>{line.trim()}</p>
+-      ))}
+-    </div>
+-    <div className="video-start-buttons">
+-      <button className="btn btn-outline" aria-pressed={choice === true} onClick={() => setChoice(true)}>Yes</button>
+-      <button className="btn btn-outline" aria-pressed={choice === false} onClick={() => setChoice(false)}>No</button>
+-    </div>
+-    {choice === true && <video ref={videoRef} autoPlay muted playsInline className="video-start-video" />}
+-    {cameraError && <p role="status">⚠ {cameraError}</p>}
+-    {choice === null && <p>Select Yes or No to continue.</p>}
+-    {error && <p role="alert">⚠ {error}</p>}
+-    <button className="btn btn-primary" disabled={choice === null || saving || checking} onClick={save}>{saving ? "Saving…" : error ? "Retry" : "Continue"}</button>
++  const previewLabel = cameraStarting ? "Starting camera…" : cameraReady ? "Preview on" : cameraError ? "Camera unavailable" : "Preview off";
++  return <div className="video-start-root camera-page">
++    <div className="patient-page-heading"><span className="patient-eyebrow">Camera</span><h1 className="page-title">Video Recording Check</h1></div>
++    {choice !== false && <div className="camera-preview-card"><div className="camera-preview-heading"><h2>Camera preview</h2><span className={`camera-state ${cameraReady ? "is-ready" : ""}`} role="status"><span aria-hidden="true">{cameraReady ? "✓" : cameraError ? "⚠" : "○"}</span> {previewLabel}</span></div>
++      <div className="camera-stage">
++        {choice === true && <video ref={videoRef} autoPlay muted playsInline className={`video-start-video ${cameraReady ? "is-ready" : ""}`} aria-label="Your camera preview" />}
++        {!cameraReady && <div className="camera-empty-state"><svg aria-hidden="true" width="64" height="64" viewBox="0 0 64 64" fill="none"><rect x="8" y="18" width="34" height="28" rx="8" stroke="currentColor" strokeWidth="2.5"/><path d="m42 27 13-7v24l-13-7" stroke="currentColor" strokeWidth="2.5" strokeLinejoin="round"/><path d="M20 32h10m-5-5v10" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round"/></svg><p>{cameraStarting ? "Starting camera…" : cameraError ? "Camera unavailable" : "Camera preview is off."}</p></div>}
++      </div>
++    </div>}
++    <section className="camera-choice-section" aria-labelledby="camera-choice-heading"><h2 id="camera-choice-heading">Video recording consent</h2>
++      <div className="video-start-consent">{VIDEO_CONSENT_TEXT.trim().split("\n").filter((line) => line.trim()).map((line, i) => <p key={i}>{line.trim()}</p>)}</div>
++      <div className="video-start-buttons"><button type="button" disabled={checking || saving} aria-pressed={choice === true} className="camera-choice" onClick={() => choose(true)}><span className="choice-indicator" aria-hidden="true">{choice === true ? "✓" : ""}</span><span>Yes</span></button>
++        <button type="button" disabled={checking || saving} aria-pressed={choice === false} className="camera-choice" onClick={() => choose(false)}><span className="choice-indicator" aria-hidden="true">{choice === false ? "✓" : ""}</span><span>No</span></button></div>
++    </section>
++    {cameraError && <p className="notice-warning" role="status">⚠ {cameraError}</p>}
++    {checking && <p role="status">Checking your session…</p>}
++    {error && <p role="alert" className="form-error">{error}</p>}
++    <div className="camera-continue"><p>{choice === null ? "Select Yes or No to continue." : "Next: Before-Treatment Survey"}</p><button className="btn btn-primary" disabled={choice === null || saving || checking || cameraStarting} onClick={save}>{saving ? "Saving…" : error ? "Retry" : "Continue"}</button></div>
+   </div>;
+ }
+diff --git a/src/app/admin/(protected)/layout.tsx b/src/app/admin/(protected)/layout.tsx
+--- a/src/app/admin/(protected)/layout.tsx
++++ b/src/app/admin/(protected)/layout.tsx
+@@ -8,9 +8,9 @@
+   const session = await requireAdminLayout();
+   const timezone = await getStudyTimezone();
+   return <AdminSessionProvider role={session.role} timezone={timezone}>
+-    <div className="admin-shell"><div className="admin-shell-inner">
++    <div className="admin-shell">
+       <AdminLogoutBar email={session.email} role={session.role} />
+-      {children}
+-    </div></div>
++      <div className="admin-content">{children}</div>
++    </div>
+   </AdminSessionProvider>;
+ }
+diff --git a/src/app/admin/(protected)/page.tsx b/src/app/admin/(protected)/page.tsx
+--- a/src/app/admin/(protected)/page.tsx
++++ b/src/app/admin/(protected)/page.tsx
+@@ -1,146 +1,50 @@
++import Link from "next/link";
+ import { AlertInbox } from "@/components/AlertInbox";
+ import { ContactFailures } from "@/components/ContactFailures";
+ import { getStudyTimezone } from "@/lib/patientCode";
+-import { formatStudyTime } from "@/lib/study-time";
++import { formatStudyTime, studyDayRange } from "@/lib/study-time";
+ import { requireAdminPage } from "@/lib/admin-access";
+-import Link from "next/link";
+ import { prisma } from "@/lib/db";
+-import { CodeStatus, PatientStatus } from "@prisma/client";
+-
+-function formatName(firstName?: string | null, lastName?: string | null) {
+-  return [firstName, lastName].filter(Boolean).join(" ") || "Unnamed patient";
+-}
+-
+-
+-function daysAgo(date?: Date | null) {
+-  if (!date) return Infinity;
+-  const now = new Date();
+-  const diff = now.getTime() - date.getTime();
+-  return Math.floor(diff / (1000 * 60 * 60 * 24));
+-}
+-
+ export default async function AdminDashboardPage() {
++  await requireAdminPage("/admin");
++  const now = new Date();
+   const timezone = await getStudyTimezone();
+-  const actor = await requireAdminPage("/admin");
+-  const settings =
+-    (await prisma.studySettings.findFirst({
+-      orderBy: { createdAt: "desc" },
+-    })) ??
+-    ({ lowCodeThreshold: 3, inactiveDaysThreshold: 7, chatQuotaExceededAt: null });
+-
+-  const patients = await prisma.patient.findMany({
+-    select: {
+-      id: true,
+-      patientId: true,
+-      firstName: true,
+-      lastName: true,
+-      status: true,
+-      lastLoginAt: true,
+-      codes: {
+-        select: { status: true },
+-      },
+-    },
+-    orderBy: { createdAt: "desc" },
+-  });
+-
+-  const lowRemaining = patients
+-    .map((p) => {
+-      const available = p.codes.filter((c) => c.status === CodeStatus.AVAILABLE).length;
+-      return { patient: p, available };
+-    })
+-    .filter((p) => p.available <= settings.lowCodeThreshold);
+-
+-  const inactive = patients.filter(
+-    (p) => daysAgo(p.lastLoginAt) >= settings.inactiveDaysThreshold && p.status === PatientStatus.ACTIVE
+-  );
+-
+-  const quotaExceededAt = settings.chatQuotaExceededAt;
+-  const hasQuotaAlert = Boolean(quotaExceededAt);
+-  const hasAlerts = lowRemaining.length > 0 || inactive.length > 0 || hasQuotaAlert;
+-
+-  return (
+-    <div className="admin-stack">
+-      <AlertInbox />
+-      <ContactFailures />
+-      <div className="admin-panel">
+-        <h1 className="page-title">Admin Home</h1>
+-        <p className="page-subtitle">Quick links to manage patients, codes, and chat logs.</p>
+-
+-        <div className="admin-nav-grid">
+-          <Link className="admin-nav-card" href="/admin/dashboard">
+-            <h2>Alerts Dashboard</h2>
+-            <p>Low codes and inactive patients.</p>
+-          </Link>
+-          <Link className="admin-nav-card" href="/admin/codes">
+-            <h2>Patients</h2>
+-            <p>Create patients, edit details, reset PINs, manage codes.</p>
+-          </Link>
+-          <Link className="admin-nav-card" href="/admin/activity">
+-            <h2>Activity</h2>
+-            <p>Surveys, chat logs, and recordings in one timeline.</p>
+-          </Link>
+-          {actor.role === "ADMIN" && <Link className="admin-nav-card" href="/admin/contact">
+-            <h2>Contact Settings</h2>
+-            <p>Set study team email and phone for emergency messages.</p>
+-          </Link>}
+-          {actor.role === "ADMIN" && <Link className="admin-nav-card" href="/admin/knowledge">
+-            <h2>Knowledge Sources</h2>
+-            <p>Manage study materials for the chatbot.</p>
+-          </Link>}
+-          {actor.role === "ADMIN" && <Link className="admin-nav-card" href="/admin/admins">
+-            <h2>Admin Accounts</h2>
+-            <p>Create or remove admin access.</p>
+-          </Link>}
+-        </div>
+-      </div>
+-
+-      <div className="admin-panel">
+-        <h2 className="section-title">Alerts</h2>
+-        {!hasAlerts && <p className="page-subtitle">No alerts to show.</p>}
+-        {hasAlerts && (
+-          <div className="chip-row">
+-            <span className="chip chip-available">Low codes: {lowRemaining.length}</span>
+-            <span className="chip chip-inactive">Inactive: {inactive.length}</span>
+-            {hasQuotaAlert && <span className="chip chip-warning">Chat API quota exceeded</span>}
+-          </div>
+-        )}
+-        {hasAlerts && (
+-          <div className="table-wrapper">
+-            <table className="simple-table zebra">
+-              <thead>
+-                <tr>
+-                  <th>Type</th>
+-                  <th>Patient</th>
+-                  <th>Detail</th>
+-                </tr>
+-              </thead>
+-              <tbody>
+-                {hasQuotaAlert && (
+-                  <tr>
+-                    <td>Chat quota exceeded</td>
+-                    <td>—</td>
+-                    <td>Last seen: {formatStudyTime(quotaExceededAt, timezone)}</td>
+-                  </tr>
+-                )}
+-                {lowRemaining.map(({ patient, available }) => (
+-                  <tr key={`low-${patient.id}`}>
+-                    <td>Low codes</td>
+-                    <td>{formatName(patient.firstName, patient.lastName)} ({patient.patientId})</td>
+-                    <td>{available} available {patient.status === "ACTIVE" && available === 0 && <span className="chip chip-warning">⚠ No available codes</span>}</td>
+-                  </tr>
+-                ))}
+-                {inactive.map((p) => (
+-                  <tr key={`inactive-${p.id}`}>
+-                    <td>Inactive</td>
+-                    <td>{formatName(p.firstName, p.lastName)} ({p.patientId})</td>
+-                    <td>Last login: {formatStudyTime(p.lastLoginAt, timezone)}</td>
+-                  </tr>
+-                ))}
+-              </tbody>
+-            </table>
+-          </div>
+-        )}
+-      </div>
+-    </div>
+-  );
++  const settings = await prisma.studySettings.findFirst({ orderBy: { createdAt: "desc" } });
++  const lowThreshold = settings?.lowCodeThreshold ?? 3;
++  const inactiveDays = settings?.inactiveDaysThreshold ?? 7;
++  const [patients, sessionsToday, openAlerts, recent, alerts, pendingAlerts] = await Promise.all([
++    prisma.patient.findMany({ select: { id: true, patientId: true, status: true, lastLoginAt: true, createdAt: true, codes: { where: { status: "AVAILABLE" }, select: { id: true } } } }),
++    prisma.codeAssignment.count({ where: { sessionStartedAt: studyDayRange(now, timezone) } }),
++    prisma.adverseEventAlert.count({ where: { status: { in: ["NEW", "ACKNOWLEDGED"] } } }),
++    prisma.codeAssignment.findMany({ where: { sessionStartedAt: { not: null } }, orderBy: { sessionStartedAt: "desc" }, take: 8,
++      select: { id: true, patientId: true, sessionStartedAt: true, sessionCompletedAt: true, status: true, patient: { select: { patientId: true } }, preTreatmentSurvey: { select: { kssScore: true } } } }),
++    prisma.adverseEventAlert.findMany({ where: { status: { in: ["NEW", "ACKNOWLEDGED"] } }, orderBy: { createdAt: "desc" }, take: 8,
++      select: { id: true, patientIdentifier: true, item: true, score: true, occurredAt: true, status: true, deliveryStatus: true, deliveryError: true,
++        acknowledgedBy: true, acknowledgedAt: true, acknowledgementNotes: true, resolvedBy: true, resolvedAt: true, resolutionNotes: true } }),
++    prisma.surveyResponse.count({ where: { alertDispatchPending: true } }),
++  ]);
++  const active = patients.filter((p) => p.status === "ACTIVE");
++  const low = active.filter((p) => p.codes.length <= lowThreshold);
++  const inactive = active.filter((p) => (p.lastLoginAt ?? p.createdAt).getTime() < now.getTime() - inactiveDays * 86400000);
++  const metrics = [
++    { label: "Active participants", value: active.length, caption: "Enrolled and active", icon: "◎", href: "/admin/codes" },
++    { label: "Sessions today", value: sessionsToday, caption: timezone, icon: "◷", href: "/admin/activity" },
++    { label: "Open alerts", value: openAlerts, caption: "New or acknowledged", icon: "⚑", href: "#alert-inbox" },
++    { label: "Low codes", value: low.length, caption: `${lowThreshold} or fewer available`, icon: "▤", href: "/admin/dashboard" },
++    { label: "Inactive participants", value: inactive.length, caption: `No sign-in for ${inactiveDays}+ days`, icon: "○", href: "/admin/dashboard" },
++  ];
++  return <div className="admin-stack">
++    <section className="dashboard-hero"><div><p className="eyebrow">Study team workspace</p><h1>Study overview</h1><p>Monitor sessions, follow up on alerts, and keep participants ready for their next visit.</p></div><Link className="btn" href="/admin/codes">Manage participants</Link></section>
++    <section className="metric-grid" aria-label="Study summary">{metrics.map((metric) => <div className="metric-card" key={metric.label}><Link href={metric.href}><span className="metric-icon" aria-hidden="true">{metric.icon}</span><span className="metric-value">{metric.value}</span><span className="metric-label">{metric.label}</span><span className="metric-caption">{metric.caption}</span></Link></div>)}</section>
++    <section className="admin-panel"><div className="panel-header-row"><div><h2>Recent sessions</h2><p className="page-subtitle">Actual session times · {timezone}</p></div><Link className="btn btn-outline" href="/admin/activity">All sessions</Link></div>
++      {!recent.length ? <p>No sessions have started yet.</p> : <div className="table-wrapper"><table className="simple-table"><thead><tr><th>Participant</th><th>Started</th><th>Completed</th><th>KSS</th><th>Status</th><th>History</th></tr></thead><tbody>
++        {recent.map((session) => <tr key={session.id}><td><strong>{session.patient.patientId}</strong></td><td>{formatStudyTime(session.sessionStartedAt, timezone)}</td><td>{formatStudyTime(session.sessionCompletedAt, timezone)}</td><td>{session.preTreatmentSurvey?.kssScore ?? "—"}</td><td><span className={`status-pill ${session.status === "REDEEMED" ? "status-active" : session.status === "ACTIVE" ? "chip-assigned" : "status-inactive"}`}>{session.status === "REDEEMED" ? "Completed" : session.status === "ACTIVE" ? "◷ In progress" : session.status === "EXPIRED" ? "Expired" : "Cancelled"}</span></td><td><Link href={`/admin/users/${session.patientId}`}>View history</Link></td></tr>)}
++      </tbody></table></div>}
++    </section>
++    <div id="alert-inbox"><AlertInbox initialPending={pendingAlerts} initialAlerts={alerts.map((alert) => ({ ...alert, occurredAt: alert.occurredAt.toISOString(), acknowledgedAt: alert.acknowledgedAt?.toISOString() ?? null, resolvedAt: alert.resolvedAt?.toISOString() ?? null }))} /></div>
++    <section className="admin-panel"><div className="panel-header-row"><h2>Ready for the next session</h2><Link href="/admin/dashboard">All follow-up</Link></div>
++      {low.length === 0 ? <p>✓ All active participants have more than {lowThreshold} available codes.</p> : <div className="chip-row">{low.slice(0, 12).map((patient) => <Link className="pill-button" href={`/admin/codes/${patient.id}`} key={patient.id}>{patient.patientId} · {patient.codes.length === 0 ? "⚠ No available codes" : `${patient.codes.length} codes left`}</Link>)}</div>}
++    </section>
++    <ContactFailures />
++  </div>;
+ }
+diff --git a/src/app/admin/(protected)/dashboard/page.tsx b/src/app/admin/(protected)/dashboard/page.tsx
+--- a/src/app/admin/(protected)/dashboard/page.tsx
++++ b/src/app/admin/(protected)/dashboard/page.tsx
+@@ -34,6 +34,7 @@
+       lastName: true,
+       status: true,
+       lastLoginAt: true,
++      createdAt: true,
+       codes: {
+         select: { status: true },
+       },
+@@ -49,7 +50,7 @@
+     .filter((p) => p.available <= settings.lowCodeThreshold);
+ 
+   const inactive = patients.filter(
+-    (p) => daysAgo(p.lastLoginAt) >= settings.inactiveDaysThreshold && p.status === PatientStatus.ACTIVE
++    (p) => daysAgo(p.lastLoginAt ?? p.createdAt) >= settings.inactiveDaysThreshold && p.status === PatientStatus.ACTIVE
+   );
+ 
+   return (
+diff --git a/src/app/admin/(protected)/users/[id]/page.tsx b/src/app/admin/(protected)/users/[id]/page.tsx
+--- a/src/app/admin/(protected)/users/[id]/page.tsx
++++ b/src/app/admin/(protected)/users/[id]/page.tsx
+@@ -1,3 +1,5 @@
++import { adherenceSummary } from "@/lib/adherence";
++import { PlannedDates } from "@/components/PlannedDates";
+ import Link from "next/link";
+ import { notFound } from "next/navigation";
+ import { requireAdminPage } from "@/lib/admin-access";
+@@ -6,7 +8,7 @@
+ import { formatStudyTime, formatCalendarDate } from "@/lib/study-time";
+ export default async function PatientHistory({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ cursor?: string }> }) {
+   const { id } = await params;
+-  await requireAdminPage(`/admin/users/${id}`);
++  const actor = await requireAdminPage(`/admin/users/${id}`);
+   const patient = await prisma.patient.findUnique({ where: { id }, select: { patientId: true, firstName: true, lastName: true, dob: true, status: true } });
+   if (!patient) notFound();
+   const timezone = await getStudyTimezone();
+@@ -20,13 +22,26 @@
+       chatLogs: { select: { id: true, role: true, content: true, createdAt: true }, orderBy: { createdAt: "asc" } },
+       adverseEventAlerts: { select: { id: true, item: true, score: true, status: true, deliveryStatus: true, occurredAt: true, acknowledgedAt: true, acknowledgedBy: true, resolvedAt: true, resolvedBy: true, acknowledgementNotes: true, resolutionNotes: true }, orderBy: { occurredAt: "asc" } },
+     } });
++  const [allSessions, planned, contacts] = await Promise.all([
++    prisma.codeAssignment.findMany({ where: { patientId: id }, select: { assignedFor: true, status: true, sessionStartedAt: true, sessionCompletedAt: true } }),
++    prisma.plannedSession.findMany({ where: { patientId: id }, orderBy: { plannedFor: "asc" } }),
++    prisma.contactMessage.findMany({ where: { patientId: id }, orderBy: { createdAt: "desc" }, take: 30, select: { id: true, createdAt: true, message: true, deliveredEmail: true, deliveredSms: true } }),
++  ]);
++  const adherence = adherenceSummary(allSessions, planned, timezone);
+   return <div className="admin-stack"><div className="admin-panel"><h1>Patient history · {patient.patientId}</h1>
+     <p>{[patient.firstName, patient.lastName].filter(Boolean).join(" ")} · DOB {formatCalendarDate(patient.dob)} · {patient.status}</p>
+     <Link href={`/admin/codes/${id}`}>Manage patient and codes</Link><p>Times shown in {timezone}.</p>
+-  </div>{!sessions.length && <p>No sessions yet.</p>}
+-    {sessions.map((session) => <article key={session.id} className="admin-panel">
++  </div>
++  <section className="admin-panel"><h2>Session adherence</h2><div className="adherence-grid">
++    <div><strong>{adherence.completed}</strong><span>Completed sessions</span></div><div><strong>{adherence.expected ?? "—"}</strong><span>Expected through today</span></div>
++    <div><strong>{adherence.expected === null ? "—" : adherence.missedDates.length}</strong><span>Missed planned days</span></div><div><strong>{adherence.averageMinutes === null ? "—" : `${adherence.averageMinutes} min`}</strong><span>Average session length</span></div>
++  </div>{adherence.expected === null ? <p>No expected dates have been entered. A daily schedule is not assumed.</p> : <><p>{adherence.completedExpected} of {adherence.expected} expected sessions completed · {adherence.upcoming} upcoming planned dates.</p><progress value={adherence.completedExpected} max={Math.max(1, adherence.expected)} aria-label="Completed expected sessions" />{adherence.missedDates.length > 0 && <p>Missed dates: {adherence.missedDates.map(formatCalendarDate).join(", ")}</p>}</>}
++    {actor.role === "ADMIN" && <PlannedDates patientId={id} dates={planned.map((p) => p.plannedFor.toISOString().slice(0, 10))} />}
++  </section>
++{!sessions.length && <p>No sessions yet.</p>}
++    <div className="session-timeline">{sessions.map((session) => <article key={session.id} className="admin-panel session-card">
+       <h2>Session · {formatStudyTime(session.sessionStartedAt, timezone)}</h2><p>Code: {session.code.code} · {session.status}</p>
+-      <dl><dt>Started</dt><dd>{formatStudyTime(session.sessionStartedAt, timezone)}</dd><dt>Stimulation</dt><dd>{formatStudyTime(session.stimulationStartedAt, timezone)}</dd><dt>Completed</dt><dd>{formatStudyTime(session.sessionCompletedAt, timezone)}</dd><dt>KSS</dt><dd>{session.preTreatmentSurvey?.kssScore ?? "—"}</dd></dl>
++      <dl className="history-times"><div><dt>Started</dt><dd>{formatStudyTime(session.sessionStartedAt, timezone)}</dd></div><div><dt>Stimulation</dt><dd>{formatStudyTime(session.stimulationStartedAt, timezone)}</dd></div><div><dt>Completed</dt><dd>{formatStudyTime(session.sessionCompletedAt, timezone)}</dd></div><div><dt>KSS</dt><dd>{session.preTreatmentSurvey?.kssScore ?? "—"}</dd></div></dl>
+       <h3>Survey scores</h3>{session.surveyResponses.length ? session.surveyResponses.map((survey, index) => <dl key={index}>{Object.entries(survey).map(([key, value]) => <div key={key}><dt>{key.replace(/([A-Z])/g, " $1")}</dt><dd>{value ?? "—"}</dd></div>)}</dl>) : <p>No survey submitted.</p>}
+       <h3>Recordings</h3>{session.recordings.map((recording) => <p key={recording.id}>{formatStudyTime(recording.sessionStartedAt, timezone)} · {recording.status} {recording.failureReason}
+         {recording.status === "UPLOADED" && <> · <Link href={`/admin/recordings/${recording.id}`}>Play recording</Link> · <a href={`/api/admin/recordings/${recording.id}/download`}>Download</a></>}</p>)}
+@@ -34,7 +49,8 @@
+       <h3>Alerts</h3>{session.adverseEventAlerts.map((alert) => <div key={alert.id}><p>{alert.status === "RESOLVED" ? "✓" : "⚠"} {alert.item}: {alert.score} · {alert.status} · Email {alert.deliveryStatus} · {formatStudyTime(alert.occurredAt, timezone)}</p>
+         {alert.acknowledgedAt && <p>Acknowledged: {alert.acknowledgedBy} · {formatStudyTime(alert.acknowledgedAt, timezone)} · {alert.acknowledgementNotes}</p>}
+         {alert.resolvedAt && <p>Resolved: {alert.resolvedBy} · {formatStudyTime(alert.resolvedAt, timezone)} · {alert.resolutionNotes}</p>}</div>)}
+-    </article>)}
++    </article>)}</div>
++    <section className="admin-panel"><h2>Study-team contact messages</h2>{contacts.length === 0 ? <p>No messages yet.</p> : contacts.map((contact) => <article className="session-card" key={contact.id}><p>{formatStudyTime(contact.createdAt, timezone)} · {contact.deliveredEmail ? "✓ Email sent" : "⚠ Email not sent"} · {contact.deliveredSms ? "✓ SMS sent" : "⚠ SMS not sent"}</p><p>{contact.message}</p></article>)}</section>
+     {sessions.length === 20 && <Link href={`/admin/users/${id}?cursor=${sessions[19].id}`}>Older sessions</Link>}
+   </div>;
+ }
+diff --git a/src/app/admin/(protected)/codes/[id]/ClientPage.tsx b/src/app/admin/(protected)/codes/[id]/ClientPage.tsx
+--- a/src/app/admin/(protected)/codes/[id]/ClientPage.tsx
++++ b/src/app/admin/(protected)/codes/[id]/ClientPage.tsx
+@@ -37,10 +37,10 @@
+ };
+ 
+ const STATUS_COLORS: Record<CodeStatus, string> = {
+-  [CodeStatus.AVAILABLE]: "#16a34a",
+-  [CodeStatus.ASSIGNED]: "#1d4ed8",
+-  [CodeStatus.USED]: "#6b7280",
+-  [CodeStatus.INACTIVE]: "#b91c1c",
++  [CodeStatus.AVAILABLE]: "#276749",
++  [CodeStatus.ASSIGNED]: "#1E3A5F",
++  [CodeStatus.USED]: "#4A5568",
++  [CodeStatus.INACTIVE]: "#9B2C2C",
+ };
+ 
+ const STATUS_FILTERS: Array<CodeStatus | "ALL"> = ["ALL", CodeStatus.AVAILABLE, CodeStatus.ASSIGNED, CodeStatus.USED, CodeStatus.INACTIVE];
+diff --git a/src/app/api/patient/session/route.ts b/src/app/api/patient/session/route.ts
+--- a/src/app/api/patient/session/route.ts
++++ b/src/app/api/patient/session/route.ts
+@@ -4,10 +4,12 @@
+ import { prisma } from "@/lib/db";
+ import { lockPatient } from "@/lib/patientCode";
+ import { readJsonLimited } from "@/lib/request-body";
++import { patientResumePath, validInstructionTransition } from "@/lib/patient-progress";
+ export async function GET(req: NextRequest) {
+   try {
+     const { assignment } = await requirePatient(req);
+-    return NextResponse.json({ assignmentId: assignment.id, videoConsent: assignment.consents.find((c) => c.kind === "VIDEO")?.choice ?? null,
++    return NextResponse.json({ assignmentId: assignment.id, resumePath: patientResumePath(assignment), instructionStep: assignment.instructionStep,
++      videoConsent: assignment.consents.find((c) => c.kind === "VIDEO")?.choice ?? null,
+       sessionStartedAt: assignment.sessionStartedAt, stimulationStartedAt: assignment.stimulationStartedAt }, { headers: { "Cache-Control": "private, no-store" } });
+   } catch (error) { return patientError(error); }
+ }
+@@ -15,8 +17,8 @@
+   try {
+     const { session } = await requirePatient(req);
+     if (consentNotConfigured()) throw new PatientAccessError(503, CONSENT_CONFIGURATION_ERROR);
+-    const body = await readJsonLimited(req, 1024) as { event?: string };
+-    if (!["INSTRUCTIONS", "STIMULATION"].includes(body?.event ?? "")) throw new PatientAccessError(400, "Invalid session event.");
++    const body = await readJsonLimited(req, 1024) as { event?: string; step?: number };
++    if (!["INSTRUCTIONS", "STIMULATION", "STEP", "FINISH"].includes(body?.event ?? "")) throw new PatientAccessError(400, "Invalid session event.");
+     await prisma.$transaction(async (tx) => {
+       await lockPatient(tx, session.patientRecordId);
+       const assignment = await tx.codeAssignment.findUnique({ where: { id: session.codeAssignmentId }, include: { consents: true, preTreatmentSurvey: true } });
+@@ -24,9 +26,16 @@
+       if (!assignment.consents.some((c) => c.kind === "STUDY" && c.choice) || !assignment.consents.some((c) => c.kind === "VIDEO")) throw new PatientAccessError(409, "Complete consent first.");
+       if (!assignment.preTreatmentSurvey) throw new PatientAccessError(409, "Complete the Before-Treatment Survey first.");
+       const now = new Date();
++      if (body.event === "FINISH") {
++        if (assignment.instructionStep !== 10 || !assignment.stimulationStartedAt) throw new PatientAccessError(409, "Complete the instructions first.");
++        await tx.codeAssignment.update({ where: { id: assignment.id }, data: { instructionsCompletedAt: assignment.instructionsCompletedAt ?? now } });
++        return;
++      }
++      const nextStep = body.event === "STIMULATION" ? 9 : body.event === "STEP" ? body.step : assignment.instructionStep;
++      if (assignment.instructionsCompletedAt || !validInstructionTransition(assignment.instructionStep, nextStep)) throw new PatientAccessError(409, "Session progress changed. Reload to continue.");
+       await tx.codeAssignment.update({ where: { id: assignment.id }, data: {
+-        sessionStartedAt: assignment.sessionStartedAt ?? now,
+-        ...(body.event === "STIMULATION" ? { stimulationStartedAt: assignment.stimulationStartedAt ?? now } : {}),
++        instructionStep: nextStep, sessionStartedAt: assignment.sessionStartedAt ?? now,
++        ...((nextStep ?? 0) >= 9 ? { stimulationStartedAt: assignment.stimulationStartedAt ?? now } : {}),
+       } });
+     });
+     return NextResponse.json({ ok: true });
+diff --git a/src/app/api/patient/recordings/route.ts b/src/app/api/patient/recordings/route.ts
+--- a/src/app/api/patient/recordings/route.ts
++++ b/src/app/api/patient/recordings/route.ts
+@@ -14,6 +14,8 @@
+         !["PENDING", "FAILED", "PERMISSION_DENIED"].includes(String(body.status))) {
+       return NextResponse.json({ error: "Invalid recording request." }, { status: 400 });
+     }
++    const uploadRequestId = typeof body.uploadRequestId === "string" ? body.uploadRequestId : null;
++    if (body.status === "PENDING" && (!uploadRequestId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(uploadRequestId))) return NextResponse.json({ error: "Invalid upload request ID." }, { status: 400 });
+     const status = body.status as "PENDING" | "FAILED" | "PERMISSION_DENIED";
+     const failureReason = typeof body.failureReason === "string" ? body.failureReason.slice(0, 500) : null;
+     if (body.recordingId !== undefined) {
+@@ -33,13 +35,17 @@
+         endedAt.getTime() > Date.now() + 60_000 || endedAt.getTime() - startedAt.getTime() > 24 * 60 * 60 * 1000) {
+       return NextResponse.json({ error: "Invalid recording time." }, { status: 400 });
+     }
+-    const recording = await prisma.videoRecording.create({ data: {
++    const data = {
+       patientId: session.patientRecordId, codeAssignmentId: assignment.id,
+       sessionStartedAt: startedAt, sessionEndedAt: endedAt,
+       durationSec: Math.round((endedAt.getTime() - startedAt.getTime()) / 1000), status, failureReason,
+-    } });
++    };
++    const recording = status === "PENDING" && uploadRequestId
++      ? await prisma.videoRecording.upsert({ where: { uploadRequestId }, create: { ...data, uploadRequestId }, update: {} })
++      : await prisma.videoRecording.create({ data });
++    if (recording.patientId !== session.patientRecordId || recording.codeAssignmentId !== assignment.id) return NextResponse.json({ error: "Recording not found." }, { status: 404 });
+     if (status !== "PENDING") await prisma.patientActivity.create({ data: { patientId: session.patientRecordId, type: "RECORDING_FAILED", note: `Recording ${recording.id}: ${status}` } });
+-    return NextResponse.json({ ok: true, recordingId: recording.id, pathname: recordingPath(recording.id), status },
++    return NextResponse.json({ ok: true, recordingId: recording.id, pathname: recordingPath(recording.id), status: recording.status },
+       { headers: { "Cache-Control": "private, no-store" } });
+   } catch (error) { return patientError(error); }
+ }
+diff --git a/src/app/api/study/contact/route.ts b/src/app/api/study/contact/route.ts
+--- /dev/null
++++ b/src/app/api/study/contact/route.ts
+@@ -0,0 +1,7 @@
++import { NextResponse } from "next/server";
++import { prisma } from "@/lib/db";
++// Public study-team contact information only; never participant or provider settings.
++export async function GET() {
++  const contact = await prisma.contactSettings.findFirst({ orderBy: { createdAt: "desc" }, select: { studyEmail: true, studyPhone: true } });
++  return NextResponse.json({ contact }, { headers: { "Cache-Control": "no-store" } });
++}
+diff --git a/src/app/api/admin/search/route.ts b/src/app/api/admin/search/route.ts
+--- /dev/null
++++ b/src/app/api/admin/search/route.ts
+@@ -0,0 +1,11 @@
++import { NextRequest, NextResponse } from "next/server";
++import { prisma } from "@/lib/db";
++import { withAdmin, ALL_ADMIN_ROLES } from "@/lib/admin-access";
++async function handleGET(req: NextRequest) {
++  const q = (req.nextUrl.searchParams.get("q") || "").trim();
++  if (!q || q.length > 100) return NextResponse.json({ patients: [] });
++  const patients = await prisma.patient.findMany({ where: { patientId: { contains: q, mode: "insensitive" } }, orderBy: { patientId: "asc" }, take: 8,
++    select: { id: true, patientId: true, status: true } });
++  return NextResponse.json({ patients });
++}
++export const GET = withAdmin(ALL_ADMIN_ROLES, "VIEW", handleGET);
+diff --git a/src/app/api/admin/patients/[id]/schedule/route.ts b/src/app/api/admin/patients/[id]/schedule/route.ts
+--- /dev/null
++++ b/src/app/api/admin/patients/[id]/schedule/route.ts
+@@ -0,0 +1,17 @@
++import { NextRequest, NextResponse } from "next/server";
++import { prisma } from "@/lib/db";
++import { withAdmin } from "@/lib/admin-access";
++import { validPlannedDate } from "@/lib/adherence";
++import { readJsonLimited } from "@/lib/request-body";
++async function update(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
++  const { id } = await params;
++  const body = await readJsonLimited(req, 1024) as { date?: unknown };
++  if (!body || !validPlannedDate(body.date)) return NextResponse.json({ error: "Select a valid planned date." }, { status: 400 });
++  if (!await prisma.patient.findUnique({ where: { id }, select: { id: true } })) return NextResponse.json({ error: "Patient not found." }, { status: 404 });
++  const plannedFor = new Date(`${body.date}T00:00:00Z`);
++  if (req.method === "POST") await prisma.plannedSession.upsert({ where: { patientId_plannedFor: { patientId: id, plannedFor } }, create: { patientId: id, plannedFor }, update: {} });
++  else await prisma.plannedSession.deleteMany({ where: { patientId: id, plannedFor } });
++  return NextResponse.json({ ok: true });
++}
++export const POST = withAdmin(["ADMIN"], "PLAN_SESSION", update);
++export const DELETE = withAdmin(["ADMIN"], "REMOVE_PLANNED_SESSION", update);
+diff --git a/src/components/AppFrame.tsx b/src/components/AppFrame.tsx
+--- /dev/null
++++ b/src/components/AppFrame.tsx
+@@ -0,0 +1,42 @@
++"use client";
++import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
++import { usePathname } from "next/navigation";
++import Image from "next/image";
++import Link from "next/link";
++import { PATIENT_STEPS } from "@/lib/patient-progress";
++import { StudyContactButton, StudyContactInfo, StudyContactProvider } from "./StudyContact";
++import { SessionConnectionStatus } from "./SessionConnectionStatus";
++let memoryContrast = false;
++function contrastSnapshot() {
++  try { const value = localStorage.getItem("scna-high-contrast"); return value === null ? memoryContrast : value === "true"; } catch { return memoryContrast; }
++}
++function subscribeContrast(listener: () => void) {
++  window.addEventListener("storage", listener); window.addEventListener("scna-contrast-change", listener);
++  return () => { window.removeEventListener("storage", listener); window.removeEventListener("scna-contrast-change", listener); };
++}
++function toggleContrast(value: boolean) {
++  memoryContrast = value;
++  try { localStorage.setItem("scna-high-contrast", String(value)); } catch {}
++  window.dispatchEvent(new Event("scna-contrast-change"));
++}
++export function AppFrame({ children }: { children: ReactNode }) {
++  const pathname = usePathname(); const admin = pathname.startsWith("/admin");
++  const [resumePath, setResumePath] = useState("/instructions");
++  useEffect(() => { if (pathname !== "/resources") return; let active = true; fetch("/api/patient/session", { cache: "no-store" }).then((r) => r.ok ? r.json() : null).then((data) => { if (active && PATIENT_STEPS.some((step) => step.path === data?.resumePath)) setResumePath(data.resumePath); }).catch(() => {}); return () => { active = false; }; }, [pathname]);
++  const contrast = useSyncExternalStore(subscribeContrast, contrastSnapshot, () => false);
++  useEffect(() => { document.documentElement.dataset.contrast = contrast ? "high" : "standard"; }, [contrast]);
++  const index = PATIENT_STEPS.findIndex((step) => step.path === (pathname === "/resources" ? resumePath : pathname));
++  return <StudyContactProvider><div className={`application ${admin ? "workspace-mode" : "participant-mode"}`}>
++    <a className="skip-link" href="#main-content">Skip to main content</a>
++    {!admin && <header className="site-header"><div className="site-header-inner">
++      <div className="scna-brand"><div className="brand-mark"><Image src="/icon.svg" alt="" width={36} height={36} /></div><div><strong>SCNA</strong><span>Sleep &amp; Circadian<br className="brand-break" /> Neuromodulation Assistant</span></div></div>
++      <div className="header-actions">{pathname === "/resources" && <Link className="btn btn-outline" href={resumePath}>Return to session</Link>}<button className="btn btn-outline" aria-pressed={contrast} onClick={() => toggleContrast(!contrast)}>High contrast {contrast ? "on" : "off"}</button><StudyContactButton /></div>
++    </div>{index >= 0 && <nav className="patient-progress" aria-label="Session progress"><ol>{PATIENT_STEPS.map((step, i) => <li key={step.path} className={i < index ? "complete" : i === index ? "current" : ""} aria-current={i === index ? "step" : undefined}>
++      <span className="progress-marker" aria-hidden="true">{i < index ? "✓" : i + 1}</span><span>{step.label}</span>
++    </li>)}</ol><progress max={PATIENT_STEPS.length - 1} value={index} aria-label="Session progress" /></nav>}</header>}
++    {admin && pathname === "/admin/login" && <header className="site-header"><div className="site-header-inner"><div className="scna-brand"><div className="brand-mark">S</div><div><strong>SCNA</strong><span>Study team access</span></div></div></div></header>}
++    <SessionConnectionStatus />
++    <main id="main-content" className={`workspace-main ${index === 3 ? "instructions-main" : ""}`}><div className="page-container">{children}</div></main>
++    <footer className="site-footer"><div><Image src="/ua/ua-logo.png" alt="The University of Arizona" width={112} height={54} style={{ objectFit: "contain" }} /><p>Pain Neuroscience Research Lab · College of Nursing · The University of Arizona</p></div>{!admin && <StudyContactInfo />}</footer>
++  </div></StudyContactProvider>;
++}
+diff --git a/src/components/StudyContact.tsx b/src/components/StudyContact.tsx
+--- /dev/null
++++ b/src/components/StudyContact.tsx
+@@ -0,0 +1,40 @@
++"use client";
++import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
++import { usePathname } from "next/navigation";
++type Contact = { studyEmail: string; studyPhone: string } | null;
++const Context = createContext<Contact>(null);
++export function StudyContactProvider({ children }: { children: ReactNode }) {
++  const [contact, setContact] = useState<Contact>(null);
++  useEffect(() => { let active = true;
++    const refresh = () => { void fetch("/api/study/contact", { cache: "no-store" }).then((r) => r.ok ? r.json() : null).then((data) => { if (active) setContact(data?.contact ?? null); }).catch(() => {}); };
++    refresh(); window.addEventListener("online", refresh);
++    return () => { active = false; window.removeEventListener("online", refresh); };
++  }, []);
++  return <Context.Provider value={contact}>{children}</Context.Provider>;
++}
++export function StudyContactInfo() {
++  const contact = useContext(Context);
++  return <div className="study-contact-info"><span>Study team</span>{contact?.studyPhone && <a href={`tel:${contact.studyPhone.replace(/[^+\d]/g, "")}`}>{contact.studyPhone}</a>}{contact?.studyEmail && <a href={`mailto:${contact.studyEmail}`}>{contact.studyEmail}</a>}{!contact && <span>Contact details are currently unavailable.</span>}</div>;
++}
++export function StudyContactButton() {
++  const pathname = usePathname();
++  const dialog = useRef<HTMLDialogElement>(null);
++  const [message, setMessage] = useState(""); const [feedback, setFeedback] = useState("");
++  const [busy, setBusy] = useState(false); const [failed, setFailed] = useState(false);
++  const canMessage = !["/login", "/exit", "/"].includes(pathname);
++  return <><button type="button" className="btn btn-primary contact-button" onClick={() => dialog.current?.showModal()}>Contact Study Team</button>
++    <dialog ref={dialog} className="contact-dialog" aria-labelledby="study-contact-heading"><div className="dialog-heading"><h2 id="study-contact-heading">Contact Study Team</h2><button className="icon-button" aria-label="Close contact dialog" onClick={() => dialog.current?.close()}>×</button></div>
++      <StudyContactInfo />
++      {canMessage && <form onSubmit={async (event) => { event.preventDefault(); setBusy(true); setFeedback(""); setFailed(false);
++        try {
++          const response = await fetch("/api/patient/contact", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message }) });
++          const result = await response.json(); if (!response.ok) throw new Error(result.error || "Unable to send. Please try again.");
++          setFeedback(result.email === "sent" && result.sms === "sent" ? "Your message was sent to the study team." : `Your message was sent. If this is urgent, also call the study team${result.phone ? ` at ${result.phone}` : ""}.`); setMessage("");
++        } catch (error) { setFailed(true); setFeedback((error as Error).message); } finally { setBusy(false); }
++      }}><label htmlFor="global-contact-message">Message<textarea id="global-contact-message" rows={5} maxLength={4000} value={message} onChange={(e) => setMessage(e.target.value)} required /></label>
++        <button type="submit" className="btn btn-primary" disabled={busy || !message.trim()}>{busy ? "Sending…" : failed ? "Retry" : "Send message"}</button>
++      </form>}
++      {feedback && <p role={failed ? "alert" : "status"} className={failed ? "form-error" : "notice-success"}>{failed ? "⚠ " : "✓ "}{feedback}</p>}
++    </dialog>
++  </>;
++}
+diff --git a/src/components/AdminSearch.tsx b/src/components/AdminSearch.tsx
+--- /dev/null
++++ b/src/components/AdminSearch.tsx
+@@ -0,0 +1,21 @@
++"use client";
++import { useEffect, useState } from "react";
++import Link from "next/link";
++export function AdminSearch() {
++  const [query, setQuery] = useState(""); const [results, setResults] = useState<{ id: string; patientId: string; status: string }[]>([]);
++  const [message, setMessage] = useState(""); const [open, setOpen] = useState(false);
++  useEffect(() => {
++    if (!query.trim()) { setResults([]); setMessage(""); return; }
++    const controller = new AbortController();
++    const timer = setTimeout(async () => { setMessage("Searching…"); try {
++      const response = await fetch(`/api/admin/search?q=${encodeURIComponent(query)}`, { signal: controller.signal, cache: "no-store" });
++      if (!response.ok) throw new Error("Search unavailable. Please try again.");
++      const data = await response.json(); setResults(data.patients); setMessage(data.patients.length ? `${data.patients.length} matching Patient IDs` : "No matching Patient IDs.");
++    } catch (error) { if (!controller.signal.aborted) { setResults([]); setMessage((error as Error).message); } } }, 250);
++    return () => { clearTimeout(timer); controller.abort(); };
++  }, [query]);
++  return <div className="admin-global-search" onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setOpen(false); }}>
++    <label className="sr-only" htmlFor="global-patient-search">Search Patient ID</label><span aria-hidden="true">⌕</span><input id="global-patient-search" placeholder="Search Patient ID…" autoComplete="off" maxLength={100} value={query} onFocus={() => setOpen(true)} onChange={(e) => { setOpen(true); setQuery(e.target.value); }} onKeyDown={(e) => { if (e.key === "Escape") setOpen(false); }} aria-controls="patient-search-results" />
++    {open && query.trim() && <div id="patient-search-results" className="search-results"><p role="status">{message}</p>{results.map((patient) => <Link key={patient.id} href={`/admin/users/${patient.id}`} onClick={() => setOpen(false)}><strong>{patient.patientId}</strong><span>{patient.status}</span></Link>)}</div>}
++  </div>;
++}
+diff --git a/src/components/AdminLogoutBar.tsx b/src/components/AdminLogoutBar.tsx
+--- a/src/components/AdminLogoutBar.tsx
++++ b/src/components/AdminLogoutBar.tsx
+@@ -1,47 +1,21 @@
+ "use client";
+-
+-import Image from "next/image";
+ import Link from "next/link";
+-import { useRouter } from "next/navigation";
+-import { useState } from "react";
+-
++import Image from "next/image";
++import { usePathname, useRouter } from "next/navigation";
++import { useState, useRef } from "react";
++import { AdminSearch } from "./AdminSearch";
++const MAIN = [ ["/admin", "Overview"], ["/admin/codes", "Patients"], ["/admin/activity", "Sessions"], ["/admin/surveys", "Surveys"], ["/admin/recordings", "Recordings"], ["/admin/chatlogs", "Chat logs"], ["/admin/dashboard", "Follow-up"] ];
++const SETTINGS = [ ["/admin/contact", "Study contact"], ["/admin/alert-settings", "Alert settings"], ["/admin/knowledge", "Knowledge sources"], ["/admin/admins", "Team accounts"], ["/admin/audit", "Audit log"] ];
+ export function AdminLogoutBar({ email, role }: { email: string; role: "ADMIN" | "SUB_ADMIN" }) {
+-  const router = useRouter();
+-  const [loading, setLoading] = useState(false);
+-
+-  const logout = async () => {
+-    setLoading(true);
+-    try {
+-      await fetch("/api/admin/logout", { method: "POST" });
+-      router.replace("/admin/login");
+-    } catch {
+-      router.replace("/admin/login");
+-    } finally {
+-      setLoading(false);
+-    }
+-  };
+-
+-  return (
+-    <div className="admin-logout-bar">
+-      <div className="admin-logout-brand">
+-        <Image src="/icon.svg" alt="tDCS" width={24} height={24} />
+-        <span>Sleep &amp; Circadian Neuromodulation Assistant</span>
+-      </div>
+-      <div className="admin-logout-links">
+-{role === "ADMIN" && <><Link href="/admin/audit">Audit log</Link></>}
+-        <Link className="pill-button pill-button-secondary" href="/admin">
+-          Admin home
+-        </Link>
+-        <Link className="pill-button pill-button-secondary" href="/">
+-          Back to main site
+-        </Link>
+-      </div>
+-      <div className="admin-logout-actions">
+-        <span className="admin-logout-text">{email} · {role}</span>
+-        <button className="pill-button pill-button-secondary" onClick={logout} disabled={loading}>
+-          {loading ? "Signing out..." : "Log out"}
+-        </button>
+-      </div>
+-    </div>
+-  );
++  const menuButton = useRef<HTMLButtonElement>(null);
++  const pathname = usePathname(); const router = useRouter();
++  const [loading, setLoading] = useState(false); const [menu, setMenu] = useState(false); const [error, setError] = useState("");
++  const links = (items: string[][]) => items.map(([href, label]) => <Link key={href} href={href} aria-current={(href === "/admin/codes" && pathname.startsWith("/admin/users")) || pathname === href || (href !== "/admin" && pathname.startsWith(href + "/")) ? "page" : undefined} onClick={() => setMenu(false)}>{label}</Link>);
++  return <><header className="admin-topbar"><div className="scna-brand"><div className="brand-mark"><Image src="/icon.svg" alt="" width={32} height={32} /></div><div><strong>SCNA</strong><span>Sleep &amp; Circadian Neuromodulation Assistant</span></div></div>
++    <AdminSearch /><div className="staff-identity"><span>{email}</span><span className="role-badge">{role === "ADMIN" ? "Admin" : "Sub-admin"}</span></div>
++    <button className="btn btn-outline" disabled={loading} onClick={async () => { setLoading(true); setError(""); try { const r = await fetch("/api/admin/logout", { method: "POST" }); if (!r.ok) throw new Error(); router.replace("/admin/login"); } catch { setError("Unable to log out. Try again."); setLoading(false); } }}>{loading ? "Signing out…" : "Log out"}</button>
++    <button ref={menuButton} className="btn btn-outline nav-toggle" aria-expanded={menu} aria-controls="admin-navigation" onClick={() => setMenu(!menu)}>Menu</button>
++  </header>{error && <p role="alert">{error}</p>}
++    <aside onKeyDown={(event) => { if (event.key === "Escape" && menu) { setMenu(false); menuButton.current?.focus(); } }} onBlur={(event) => { if (menu && !event.currentTarget.contains(event.relatedTarget)) setMenu(false); }} id="admin-navigation" className={`admin-sidebar ${menu ? "is-open" : ""}`}><nav aria-label="Study management"><p className="nav-section-label">Workspace</p>{links(MAIN)}{role === "ADMIN" && <><p className="nav-section-label">Administration</p>{links(SETTINGS)}</>}</nav><div className="sidebar-foot"><span>{email}</span><span>Study team workspace</span><Link href="/login">Participant sign-in</Link></div></aside>
++  </>;
+ }
+diff --git a/src/components/AlertInbox.tsx b/src/components/AlertInbox.tsx
+--- a/src/components/AlertInbox.tsx
++++ b/src/components/AlertInbox.tsx
+@@ -8,10 +8,10 @@
+   deliveryStatus: string; deliveryError: string | null; acknowledgedBy: string | null; acknowledgedAt: string | null;
+   acknowledgementNotes: string | null; resolvedBy: string | null; resolvedAt: string | null; resolutionNotes: string | null;
+ };
+-export function AlertInbox() {
++export function AlertInbox({ initialAlerts = [], initialPending = 0 }: { initialAlerts?: AlertRow[]; initialPending?: number }) {
+   const { role, timezone } = useAdminSession();
+-  const [alerts, setAlerts] = useState<AlertRow[]>([]);
+-  const [pending, setPending] = useState(0);
++  const [alerts, setAlerts] = useState<AlertRow[]>(initialAlerts);
++  const [pending, setPending] = useState(initialPending);
+   const [filter, setFilter] = useState("OPEN");
+   const [error, setError] = useState<string | null>(null);
+   const [notice, setNotice] = useState("");
+diff --git a/src/components/DateOfBirthSelect.tsx b/src/components/DateOfBirthSelect.tsx
+--- a/src/components/DateOfBirthSelect.tsx
++++ b/src/components/DateOfBirthSelect.tsx
+@@ -1,14 +1,15 @@
+ "use client";
+ const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+-export function DateOfBirthSelect({ value, onChange, label = "Date of Birth", required = true }: {
+-  value: string; onChange: (value: string) => void; label?: string; required?: boolean;
++export function DateOfBirthSelect({ value, onChange, label = "Date of Birth", required = true, futureYears = 0 }: {
++  value: string; onChange: (value: string) => void; label?: string; required?: boolean; futureYears?: number;
+ }) {
+   const [year = "", month = "", day = ""] = value.split("-");
+   const currentYear = Number(new Intl.DateTimeFormat("en-US", { timeZone: "America/Phoenix", year: "numeric" }).format(new Date()));
++  const maximumYear = currentYear + futureYears;
+   const update = (part: string, next: string) => onChange(`${part === "year" ? next : year}-${part === "month" ? next : month}-${part === "day" ? next : day}`);
+   return <fieldset className="dob-select"><legend>{label}</legend><div className="dob-select-row">
+     <label>Month<select required={required} value={month} onChange={(e) => update("month", e.target.value)}><option value="">Month</option>{MONTHS.map((name, i) => <option key={name} value={String(i + 1).padStart(2, "0")}>{name}</option>)}</select></label>
+     <label>Day<select required={required} value={day} onChange={(e) => update("day", e.target.value)}><option value="">Day</option>{Array.from({ length: 31 }, (_, i) => <option key={i} value={String(i + 1).padStart(2, "0")}>{i + 1}</option>)}</select></label>
+-    <label>Year<select required={required} value={year} onChange={(e) => update("year", e.target.value)}><option value="">Year</option>{Array.from({ length: currentYear - 1899 }, (_, i) => <option key={i} value={currentYear - i}>{currentYear - i}</option>)}</select></label>
++    <label>Year<select required={required} value={year} onChange={(e) => update("year", e.target.value)}><option value="">Year</option>{Array.from({ length: maximumYear - 1899 }, (_, i) => <option key={i} value={maximumYear - i}>{maximumYear - i}</option>)}</select></label>
+   </div></fieldset>;
+ }
+diff --git a/src/components/PlannedDates.tsx b/src/components/PlannedDates.tsx
+--- /dev/null
++++ b/src/components/PlannedDates.tsx
+@@ -0,0 +1,18 @@
++"use client";
++import { useState } from "react";
++import { useRouter } from "next/navigation";
++import { DateOfBirthSelect } from "./DateOfBirthSelect";
++import { formatCalendarDate } from "@/lib/study-time";
++export function PlannedDates({ patientId, dates }: { patientId: string; dates: string[] }) {
++  const router = useRouter(); const [date, setDate] = useState(""); const [busy, setBusy] = useState(false); const [message, setMessage] = useState("");
++  const save = async (method: "POST" | "DELETE", selected: string) => {
++    setBusy(true); setMessage("");
++    try { const response = await fetch(`/api/admin/patients/${patientId}/schedule`, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ date: selected }) });
++      if (!response.ok) throw new Error((await response.json()).error || "Unable to save date."); setMessage("✓ Planned dates updated."); setDate(""); router.refresh();
++    } catch (error) { setMessage(`⚠ ${(error as Error).message}`); } finally { setBusy(false); }
++  };
++  return <details><summary>Manage expected dates</summary><p>Enter dates from the study-team plan. Unplanned days are not counted as missed sessions.</p>
++    <form onSubmit={(e) => { e.preventDefault(); void save("POST", date); }}><DateOfBirthSelect label="Planned session date" futureYears={2} value={date} onChange={setDate} /><button disabled={busy || !/^\d{4}-\d{2}-\d{2}$/.test(date)}>Add planned date</button></form>
++    <div className="schedule-dates">{dates.map((day) => <span className="chip" key={day}>{formatCalendarDate(day)} <button className="icon-button" aria-label={`Remove planned date ${formatCalendarDate(day)}`} disabled={busy} onClick={() => { if (window.confirm(`Remove ${formatCalendarDate(day)} from expected dates?`)) void save("DELETE", day); }}>×</button></span>)}</div><p role="status">{message}</p>
++  </details>;
++}
+diff --git a/src/components/RecordingWidget.tsx b/src/components/RecordingWidget.tsx
+--- a/src/components/RecordingWidget.tsx
++++ b/src/components/RecordingWidget.tsx
+@@ -3,7 +3,7 @@
+ import { useEffect, useRef, useState } from "react";
+ import { upload } from "@vercel/blob/client";
+ 
+-type RecordingStatus = "idle" | "starting" | "recording" | "stopping" | "uploading" | "complete" | "permission_denied" | "error";
++type RecordingStatus = "idle" | "starting" | "recording" | "stopping" | "uploading" | "complete" | "permission_denied" | "error" | "skipped";
+ type ServerStatus = "PENDING" | "FAILED" | "PERMISSION_DENIED";
+ 
+ type Props = {
+@@ -14,8 +14,8 @@
+ 
+ const MAX_RECORDING_BYTES = 300 * 1024 * 1024;
+ async function sendRecording(status: ServerStatus, payload: {
+-  startedAt: Date; endedAt: Date; durationSec?: number; failureReason?: string | null; recordingId?: string;
+-}): Promise<{ recordingId: string; pathname: string } | null> {
++  startedAt: Date; endedAt: Date; durationSec?: number; failureReason?: string | null; recordingId?: string; uploadRequestId?: string;
++}): Promise<{ recordingId: string; pathname: string; ok?: boolean } | null> {
+   try {
+     const res = await fetch("/api/patient/recordings", {
+       method: "POST", headers: { "Content-Type": "application/json" },
+@@ -28,6 +28,15 @@
+ export default function RecordingWidget({ active, preview = false, onFinished }: Props) {
+   const finishedCallback = useRef(onFinished);
+   useEffect(() => { finishedCallback.current = onFinished; }, [onFinished]);
++  const activeRef = useRef(active);
++  const notifiedRef = useRef(false);
++  useEffect(() => { activeRef.current = active; }, [active]);
++  const notifyFinished = () => { if (!activeRef.current && !notifiedRef.current) { notifiedRef.current = true; finishedCallback.current?.(); } };
++  const batchRef = useRef<{ blob: Blob; startedAt: Date; endedAt: Date; uploadRequestId: string; pending?: { recordingId: string; pathname: string } } | null>(null);
++  const uploadingRef = useRef(false);
++  const startingCaptureRef = useRef(false);
++  const [uploadProgress, setUploadProgress] = useState(0);
++  const [attemptNumber, setAttemptNumber] = useState(1);
+   const videoRef = useRef<HTMLVideoElement | null>(null);
+   const streamRef = useRef<MediaStream | null>(null);
+   const recorderRef = useRef<MediaRecorder | null>(null);
+@@ -89,60 +98,72 @@
+     }
+   };
+ 
++  const confirmed = async (id: string) => {
++    const response = await fetch(`/api/patient/recordings?id=${encodeURIComponent(id)}`, { cache: "no-store" });
++    if (!response.ok) return false;
++    return (await response.json()).status === "UPLOADED";
++  };
++  const uploadBatch = async () => {
++    const batch = batchRef.current;
++    if (!batch || uploadingRef.current) return;
++    uploadingRef.current = true; setStatus("uploading"); setUploadProgress(0);
++    try {
++      for (let attempt = 1; attempt <= 3; attempt++) {
++        setAttemptNumber(attempt); setMessage(attempt === 1 ? "Uploading recording securely…" : `Retrying upload (${attempt} of 3)…`);
++        try {
++          if (batch.blob.size > MAX_RECORDING_BYTES) throw new Error("Recording exceeds the upload size limit.");
++          if (!batch.pending) {
++            const pending = await sendRecording("PENDING", { startedAt: batch.startedAt, endedAt: batch.endedAt, uploadRequestId: batch.uploadRequestId });
++            if (!pending) throw new Error("Unable to prepare upload.");
++            batch.pending = pending;
++          }
++          if (!await confirmed(batch.pending.recordingId)) {
++            await upload(batch.pending.pathname, batch.blob, { access: "private", contentType: "video/webm", multipart: true,
++              handleUploadUrl: "/api/patient/recordings/upload", onUploadProgress: ({ percentage }) => setUploadProgress(Math.round(percentage)),
++            });
++          }
++          setUploadProgress(100); setMessage("Upload sent. Waiting for secure confirmation…");
++          for (let poll = 0; poll < 12; poll++) {
++            if (await confirmed(batch.pending.recordingId)) {
++              batchRef.current = null; setStatus("complete"); setMessage("Recording saved. You can continue."); notifyFinished(); return;
++            }
++            await new Promise((resolve) => setTimeout(resolve, 1500));
++          }
++        } catch { /* Reuse this recording ID and pathname; never enable overwrite. */ }
++        if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, attempt * 2000));
++      }
++      // The signed callback may still arrive. Keep the pending record and the in-memory
++      // video for manual retry; only explicit abandonment marks it failed.
++      setStatus("error"); setMessage("The recording could not be confirmed. You can retry, or continue without a saved recording.");
++    } finally { uploadingRef.current = false; }
++  };
+   const uploadBlob = async (blobParts: Blob[], startedAt: Date, endedAt: Date) => {
+-    const shouldUpdateUi = !tearingDownRef.current;
+     if (!blobParts.length) {
+-      await sendRecording("FAILED", {
+-        startedAt,
+-        endedAt,
+-        durationSec: 0,
+-        failureReason: "No video chunks were captured.",
+-      });
+-      if (shouldUpdateUi) {
+-        setStatus("error");
+-        setMessage("Camera started, but nothing was recorded.");
+-      }
+-      return;
++      await sendRecording("FAILED", { startedAt, endedAt, failureReason: "No video chunks were captured." });
++      setStatus("error"); setMessage("No recording was captured. You can continue without a recording."); return;
+     }
+-
+-    const videoBlob = new Blob(blobParts, { type: "video/webm" });
+-    const durationSec = Math.max(1, Math.round((endedAt.getTime() - startedAt.getTime()) / 1000));
+-    if (shouldUpdateUi) {
+-      setStatus("uploading");
+-      setMessage("Uploading recording securely...");
++    batchRef.current = { blob: new Blob(blobParts, { type: "video/webm" }), startedAt, endedAt, uploadRequestId: crypto.randomUUID() };
++    await uploadBatch();
++  };
++  const continueWithoutRecording = async () => {
++    const batch = batchRef.current;
++    if (batch && !batch.pending) {
++      const pending = await sendRecording("PENDING", { startedAt: batch.startedAt, endedAt: batch.endedAt, uploadRequestId: batch.uploadRequestId });
++      if (!pending) { setMessage("Unable to save recording status. Reconnect and try again."); return; }
++      batch.pending = pending;
+     }
+-
+-    let pending: { recordingId: string; pathname: string } | null = null;
+-    try {
+-      if (videoBlob.size > MAX_RECORDING_BYTES) throw new Error("Recording exceeds the upload size limit.");
+-      pending = await sendRecording("PENDING", { startedAt, endedAt, durationSec });
+-      if (!pending) throw new Error("Unable to prepare recording upload.");
+-      await upload(pending.pathname, videoBlob, {
+-        access: "private", contentType: "video/webm", multipart: true,
+-        handleUploadUrl: "/api/patient/recordings/upload",
+-      });
+-    } catch (err) {
+-      await sendRecording("FAILED", { startedAt, endedAt, durationSec,
+-        recordingId: pending?.recordingId, failureReason: (err as Error).message });
+-      if (shouldUpdateUi) { setStatus("error"); setMessage("Upload did not finish. Please contact the study team."); }
+-      return;
+-    }
+-    // Only the signed server callback may mark a recording UPLOADED.
+-    for (let attempt = 0; attempt < 20; attempt++) {
++    if (batch?.pending) {
+       try {
+-        const response = await fetch(`/api/patient/recordings?id=${encodeURIComponent(pending.recordingId)}`, { cache: "no-store" });
+-        const result = await response.json();
+-        if (response.ok && result.status === "UPLOADED") {
+-          if (shouldUpdateUi) { setStatus("complete"); setMessage("Recording saved. You can continue."); }
+-          return;
+-        }
+-      } catch { /* The completion callback may still be pending. */ }
+-      await new Promise((resolve) => setTimeout(resolve, 1500));
++        if (await confirmed(batch.pending.recordingId)) { batchRef.current = null; setStatus("complete"); setMessage("Recording saved."); notifyFinished(); return; }
++      } catch { /* The failure report and FINISH call still require server access. */ }
++      const result = await sendRecording("FAILED", { startedAt: batch.startedAt, endedAt: batch.endedAt,
++        recordingId: batch.pending.recordingId, failureReason: "Participant continued after unsuccessful upload confirmation." });
++      if (!result || result.ok === false) {
++        try { if (await confirmed(batch.pending.recordingId)) { batchRef.current = null; setStatus("complete"); setMessage("Recording saved."); notifyFinished(); return; } } catch {}
++        setMessage("Unable to save recording status. Reconnect and try again."); return;
++      }
+     }
+-    if (shouldUpdateUi) {
+-      setStatus("error");
+-      setMessage("Upload sent; confirmation is still pending. Please contact the study team if it does not appear.");
+-    }
++    batchRef.current = null; setStatus("skipped"); setMessage("Recording not saved."); notifyFinished();
+   };
+ 
+   const stopRecording = () => {
+@@ -156,7 +177,7 @@
+   };
+ 
+   const startRecording = async () => {
+-    if (status === "recording" || status === "starting" || status === "uploading") {
++    if (startingCaptureRef.current || status === "recording" || status === "starting" || status === "uploading") {
+       return;
+     }
+     if (!navigator?.mediaDevices?.getUserMedia) {
+@@ -164,10 +185,17 @@
+       setMessage("Camera is not available on this device.");
+       return;
+     }
++    startingCaptureRef.current = true;
+     setStatus("starting");
+     setMessage(null);
+     try {
+       const stream = await ensureStream();
++      if (tearingDownRef.current || !activeRef.current) {
++        stream.getTracks().forEach((track) => track.stop());
++        if (!tearingDownRef.current) { setStatus("skipped"); setMessage("Recording did not start."); notifyFinished(); }
++        return;
++      }
++
+       streamRef.current = stream;
+       if (videoRef.current) {
+         videoRef.current.srcObject = stream;
+@@ -187,12 +215,13 @@
+       recorder.onstop = () => {
+         cleanupStream();
+         const endTime = new Date();
+-        void uploadBlob(chunksRef.current, startedAt, endTime).finally(() => finishedCallback.current?.());
++        void uploadBlob(chunksRef.current, startedAt, endTime);
+       };
+       recorder.start(1000);
+       setStatus("recording");
+       //setMessage("Recording ON. A preview is shown above.");
+     } catch (err) {
++      cleanupStream();
+       const now = new Date();
+       const errorName = (err as DOMException)?.name;
+       const reason = (err as Error)?.message || "Unable to start camera.";
+@@ -205,14 +234,14 @@
+         durationSec: 0,
+         failureReason: reason,
+       });
+-    }
++    } finally { startingCaptureRef.current = false; }
+   };
+ 
+   useEffect(() => {
+     if (active && status === "idle") {
+       void startRecording();
+     }
+-    if (!active && ["complete", "error", "permission_denied"].includes(status)) finishedCallback.current?.();
++    if (!active && ["complete", "skipped", "permission_denied"].includes(status)) notifyFinished();
+     if (!active && (status === "recording" || status === "starting")) {
+       stopRecording();
+     }
+@@ -227,6 +256,7 @@
+   }, [active, preview, status]);
+ 
+   useEffect(() => {
++    tearingDownRef.current = false;
+     return () => {
+       tearingDownRef.current = true;
+       if (recorderRef.current && recorderRef.current.state === "recording") {
+@@ -236,6 +266,18 @@
+     };
+   }, []);
+ 
++  useEffect(() => {
++    const needsWarning = status === "uploading" || status === "recording" || (status === "error" && !!batchRef.current);
++    if (!needsWarning) return;
++    const beforeUnload = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
++    const linkClick = (event: MouseEvent) => {
++      const link = (event.target as Element)?.closest?.("a[href]");
++      if (link && !window.confirm("Your recording has not finished saving. Leaving may interrupt it. Leave this page?")) { event.preventDefault(); event.stopPropagation(); }
++    };
++    window.addEventListener("beforeunload", beforeUnload); document.addEventListener("click", linkClick, true);
++    return () => { window.removeEventListener("beforeunload", beforeUnload); document.removeEventListener("click", linkClick, true); };
++  }, [status]);
++
+   const badgeClass =
+     status === "recording" || status === "uploading" || status === "stopping"
+       ? "recording-badge-on"
+@@ -243,14 +285,7 @@
+         ? "recording-badge-off"
+         : "recording-badge-idle";
+ 
+-  const label =
+-    status === "recording" || status === "uploading" || status === "stopping"
+-      ? "Recording ON"
+-      : status === "permission_denied"
+-        ? "Camera unavailable"
+-        : status === "complete"
+-          ? "Recording saved"
+-          : status === "error" ? "Recording needs attention" : "Recording pending";
++  const label = status === "uploading" ? "Uploading recording" : status === "stopping" ? "Finishing recording" : status === "recording" ? "Recording on" : status === "permission_denied" ? "Camera unavailable" : status === "complete" ? "Recording saved" : status === "error" ? "Recording needs attention" : status === "skipped" ? "Recording not saved" : "Recording pending";
+ 
+   return (
+     <div className="recording-widget">
+@@ -260,7 +295,7 @@
+         <div>
+           <div className="recording-label">{label}</div>
+           <div className="recording-subtext">
+-            {status === "uploading" ? "Finishing and uploading..." : "Uploads after your session ends."}
++            {status === "uploading" ? "Finishing and uploading..." : "Uploads when you finish the instructions."}
+           </div>
+         </div>
+       </div>
+@@ -271,7 +306,9 @@
+         </div>
+       )}
+ 
+-      {message && <div className="recording-message">{message}</div>}
++{status === "uploading" && <><progress value={uploadProgress} max={100} aria-label="Recording upload progress" /><p role="status">{uploadProgress}% · Attempt {attemptNumber} of 3</p></>}
++      {message && <div className="recording-message" role={status === "error" ? "alert" : "status"}>{message}</div>}
++      {status === "error" && <div className="button-row">{batchRef.current && <button type="button" onClick={() => void uploadBatch()}>Retry upload</button>}<button type="button" onClick={() => void continueWithoutRecording()}>Continue without a saved recording</button></div>}
+     </div>
+   );
+ }
+diff --git a/src/components/SessionConnectionStatus.tsx b/src/components/SessionConnectionStatus.tsx
+--- a/src/components/SessionConnectionStatus.tsx
++++ b/src/components/SessionConnectionStatus.tsx
+@@ -1,11 +1,13 @@
+ "use client";
+ import { useEffect, useState } from "react";
+ export function SessionConnectionStatus() {
+-  const [offline, setOffline] = useState(false);
++  const [networkOffline, setNetworkOffline] = useState(false);
++  const [sessionOffline, setSessionOffline] = useState(false);
+   useEffect(() => {
+-    const update = (event: Event) => setOffline(Boolean((event as CustomEvent<boolean>).detail));
+-    window.addEventListener("patient-session-offline", update);
+-    return () => window.removeEventListener("patient-session-offline", update);
++    const network = () => setNetworkOffline(!navigator.onLine);
++    const session = (event: Event) => setSessionOffline(Boolean((event as CustomEvent<boolean>).detail));
++    network(); window.addEventListener("online", network); window.addEventListener("offline", network); window.addEventListener("patient-session-offline", session);
++    return () => { window.removeEventListener("online", network); window.removeEventListener("offline", network); window.removeEventListener("patient-session-offline", session); };
+   }, []);
+-  return offline ? <p role="status">You appear to be offline. Reconnect and we&apos;ll continue.</p> : null;
++  return networkOffline || sessionOffline ? <p className="offline-banner" role="status"><span aria-hidden="true">⚠ </span>You appear to be offline. Reconnect and we&apos;ll continue.</p> : null;
+ }
+diff --git a/src/lib/adherence.ts b/src/lib/adherence.ts
+--- /dev/null
++++ b/src/lib/adherence.ts
+@@ -0,0 +1,21 @@
++import { calendarDate, studyDateKey } from "./study-time";
++export function adherenceSummary(sessions: { assignedFor: Date; status: string; sessionStartedAt: Date | null; sessionCompletedAt: Date | null }[], planned: { plannedFor: Date }[], timezone: string, now = new Date()) {
++  const today = studyDateKey(now, timezone);
++  const completed = sessions.filter((session) => session.status === "REDEEMED");
++  const completedDates = new Set(completed.map((session) => calendarDate(session.assignedFor)));
++  const due = planned.filter((plan) => calendarDate(plan.plannedFor) <= today);
++  const missed = due.filter((plan) => calendarDate(plan.plannedFor) < today && !completedDates.has(calendarDate(plan.plannedFor)));
++  const durations = completed.flatMap((session) => {
++    if (!session.sessionStartedAt || !session.sessionCompletedAt) return [];
++    const milliseconds = session.sessionCompletedAt.getTime() - session.sessionStartedAt.getTime();
++    return milliseconds >= 0 ? [milliseconds / 60000] : [];
++  });
++  return { completed: completed.length, expected: planned.length ? due.length : null, completedExpected: due.filter((plan) => completedDates.has(calendarDate(plan.plannedFor))).length,
++    missedDates: missed.map((plan) => calendarDate(plan.plannedFor)), upcoming: planned.length - due.length,
++    averageMinutes: durations.length ? Math.round(durations.reduce((a, b) => a + b, 0) / durations.length) : null };
++}
++export function validPlannedDate(value: unknown): value is string {
++  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
++  const date = new Date(`${value}T00:00:00Z`);
++  return Number.isFinite(date.getTime()) && date.getUTCFullYear() >= 1900 && calendarDate(date) === value;
++}
+diff --git a/src/lib/patient-progress.ts b/src/lib/patient-progress.ts
+--- /dev/null
++++ b/src/lib/patient-progress.ts
+@@ -0,0 +1,17 @@
++export const PATIENT_STEPS = [
++  { path: "/consent", label: "Consent" }, { path: "/video-recording-start", label: "Camera" },
++  { path: "/before-treatment-survey", label: "Before-Treatment Survey" }, { path: "/instructions", label: "Instructions" },
++  { path: "/survey", label: "After-Treatment Survey" }, { path: "/exit", label: "Done" },
++];
++type Progress = { status: string; sessionCompletedAt?: Date | null; instructionsCompletedAt?: Date | null;
++  consents: { kind: string; choice: boolean }[]; preTreatmentSurvey?: unknown };
++export function patientResumePath(assignment: Progress) {
++  if (assignment.status === "REDEEMED" || assignment.sessionCompletedAt) return "/exit";
++  if (!assignment.consents.some((c) => c.kind === "STUDY" && c.choice)) return "/consent";
++  if (!assignment.consents.some((c) => c.kind === "VIDEO")) return "/video-recording-start";
++  if (!assignment.preTreatmentSurvey) return "/before-treatment-survey";
++  return assignment.instructionsCompletedAt ? "/survey" : "/instructions";
++}
++export function validInstructionTransition(current: number, next: unknown) {
++  return typeof next === "number" && Number.isInteger(next) && next >= 0 && next <= 10 && (next <= current + 1 || next === 9);
++}
+diff --git a/src/lib/patient-access.ts b/src/lib/patient-access.ts
+--- a/src/lib/patient-access.ts
++++ b/src/lib/patient-access.ts
+@@ -1,3 +1,4 @@
++import { patientResumePath } from "./patient-progress";
+ import { consentNotConfigured, CONSENT_CONFIGURATION_ERROR } from "./consent";
+ import { NextRequest, NextResponse } from "next/server";
+ import { getPatientSession, getPatientSessionFromCookies, clearPatientSession } from "./auth";
+@@ -37,8 +38,8 @@
+   if (stage !== "consent" && stage !== "resources" && !assignment.consents.some((c) => c.kind === "STUDY" && c.choice)) redirect("/consent");
+   if (["before", "instructions", "survey"].includes(stage) && !assignment.consents.some((c) => c.kind === "VIDEO")) redirect("/video-recording-start");
+   if (["instructions", "survey"].includes(stage) && !assignment.preTreatmentSurvey) redirect("/before-treatment-survey");
+-  if (stage === "before" && assignment.preTreatmentSurvey) redirect("/instructions");
+-  if (stage === "survey" && !assignment.stimulationStartedAt) redirect("/instructions");
++  if ((stage === "consent" && assignment.consents.some((c) => c.kind === "STUDY" && c.choice)) || (stage === "camera" && assignment.consents.some((c) => c.kind === "VIDEO")) || (stage === "before" && assignment.preTreatmentSurvey) || (stage === "instructions" && assignment.instructionsCompletedAt)) redirect(patientResumePath(assignment));
++  if (stage === "survey" && (!assignment.stimulationStartedAt || !assignment.instructionsCompletedAt)) redirect("/instructions");
+   if (stage === "instructions") await prisma.codeAssignment.updateMany({ where: { id: assignment.id, status: "ACTIVE", sessionStartedAt: null }, data: { sessionStartedAt: new Date() } });
+   return context;
+ 
+diff --git a/src/lib/complete-session.ts b/src/lib/complete-session.ts
+--- a/src/lib/complete-session.ts
++++ b/src/lib/complete-session.ts
+@@ -13,7 +13,7 @@
+     const existing = await tx.surveyResponse.findFirst({ where: { codeAssignmentId: assignment.id }, orderBy: { createdAt: "asc" } });
+     if (existing) return { survey: existing, created: false };
+     if (assignment.status !== "ACTIVE" || assignment.sessionCompletedAt) throw new PatientAccessError(409, "This session is already finished.");
+-    if (!assignment.sessionStartedAt || !assignment.stimulationStartedAt || !assignment.consents.some((c) => c.kind === "STUDY" && c.choice)) throw new PatientAccessError(409, "Complete the session instructions first.");
++    if (!assignment.instructionsCompletedAt || !assignment.sessionStartedAt || !assignment.stimulationStartedAt || !assignment.consents.some((c) => c.kind === "STUDY" && c.choice)) throw new PatientAccessError(409, "Complete the session instructions first.");
+     if (!assignment.preTreatmentSurvey) throw new PatientAccessError(409, "Complete the Before-Treatment Survey first.");
+     const settings = await tx.alertSettings.findUnique({ where: { id: "default-alert-settings" } }) ?? DEFAULT_ALERT_SETTINGS;
+     const timezone = (await tx.studySettings.findFirst({ orderBy: { createdAt: "desc" }, select: { timezone: true } }))?.timezone ?? "America/Phoenix";
+diff --git a/src/lib/study-time.ts b/src/lib/study-time.ts
+--- a/src/lib/study-time.ts
++++ b/src/lib/study-time.ts
+@@ -21,3 +21,24 @@
+   const [year, month, day] = key.split("-");
+   return `${month}/${day}/${year}`;
+ }
++
++export function calendarDayInstant(key: string, timezone: string) {
++  const target = Date.parse(`${key}T00:00:00Z`);
++  if (!Number.isFinite(target)) throw new Error("Invalid study date");
++  let guess = target;
++  const formatter = new Intl.DateTimeFormat("en-US", { timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
++  for (let attempt = 0; attempt < 4; attempt++) {
++    const parts = formatter.formatToParts(new Date(guess));
++    const n = (type: string) => Number(parts.find((part) => part.type === type)?.value);
++    const local = Date.UTC(n("year"), n("month") - 1, n("day"), n("hour"), n("minute"), n("second"));
++    const delta = target - local;
++    if (!delta) break;
++    guess += delta;
++  }
++  return new Date(guess);
++}
++export function studyDayRange(now: Date, timezone: string) {
++  const key = studyDateKey(now, timezone);
++  const next = new Date(Date.parse(`${key}T00:00:00Z`) + 86400000).toISOString().slice(0, 10);
++  return { gte: calendarDayInstant(key, timezone), lt: calendarDayInstant(next, timezone) };
++}
+diff --git a/tests/phase4-experience.test.cjs b/tests/phase4-experience.test.cjs
+--- /dev/null
++++ b/tests/phase4-experience.test.cjs
+@@ -0,0 +1,68 @@
++/* eslint-disable @typescript-eslint/no-require-imports */
++const {test}=require('node:test');const assert=require('node:assert/strict');const {NextRequest}=require('next/server');const {load}=require('./load-ts.cjs');
++const progress=load('src/lib/patient-progress.ts');
++const base={status:'ACTIVE',consents:[],preTreatmentSurvey:null};
++test('resume is derived only from saved milestones, never survey defaults',()=>{
++ assert.equal(progress.patientResumePath(base),'/consent');
++ const study={...base,consents:[{kind:'STUDY',choice:true}]};assert.equal(progress.patientResumePath(study),'/video-recording-start');
++ const camera={...study,consents:[...study.consents,{kind:'VIDEO',choice:false}]};assert.equal(progress.patientResumePath(camera),'/before-treatment-survey');
++ const pre={...camera,preTreatmentSurvey:{kssScore:9}};assert.equal(progress.patientResumePath(pre),'/instructions');
++ assert.equal(progress.patientResumePath({...pre,instructionsCompletedAt:new Date()}),'/survey');
++ assert.equal(progress.patientResumePath({...pre,status:'REDEEMED'}),'/exit');
++});
++test('instruction step bounds and progression are enforced',()=>{
++ assert.equal(progress.validInstructionTransition(0,1),true);assert.equal(progress.validInstructionTransition(3,2),true);assert.equal(progress.validInstructionTransition(0,9),true);
++ for(const step of [-1,11,1.5,'1',null,10])assert.equal(progress.validInstructionTransition(0,step),false);
++});
++test('adherence counts only explicitly planned past days as missed',()=>{
++ const {adherenceSummary}=load('src/lib/adherence.ts');
++ const sessions=[{assignedFor:new Date('2026-12-01'),status:'REDEEMED',sessionStartedAt:new Date('2026-12-01T18:00Z'),sessionCompletedAt:new Date('2026-12-01T18:30Z')}];
++ const plans=['2026-12-01','2026-12-02','2026-12-03','2026-12-04'].map(date=>({plannedFor:new Date(date)}));
++ const result=adherenceSummary(sessions,plans,'America/Phoenix',new Date('2026-12-03T20:00Z'));
++ assert.equal(result.completed,1);assert.equal(result.expected,3);assert.equal(result.completedExpected,1);assert.deepEqual(result.missedDates,['2026-12-02']);assert.equal(result.averageMinutes,30);assert.equal(result.upcoming,1);
++ assert.equal(adherenceSummary(sessions,[],'America/Phoenix').expected,null);
++});
++test('study-day summary uses Phoenix midnight and excludes the next day',()=>{
++ const {studyDayRange}=load('src/lib/study-time.ts');const range=studyDayRange(new Date('2026-12-04T06:00Z'),'America/Phoenix');
++ assert.equal(range.gte.toISOString(),'2026-12-03T07:00:00.000Z');assert.equal(range.lt.toISOString(),'2026-12-04T07:00:00.000Z');
++});
++function access(role){const session=role?{adminRecordId:'fake-admin',email:'fake@example.test',role,iat:Math.floor(Date.now()/1000)-1,exp:Math.floor(Date.now()/1000)+500}:null;
++ return {'src/lib/auth.ts':{getAdminSessionFromCookies:()=>session},'src/lib/db.ts':{prisma:{adminUser:{findUnique:async()=>session},auditLog:{create:async()=>{}}}},'src/lib/patientCode.ts':{getStudyTimezone:async()=> 'America/Phoenix'}};}
++test('global search requires a live staff session and returns only bounded ID results',async()=>{
++ for(const role of [null,'SUB_ADMIN','ADMIN']){let args;const mocks=access(role);mocks['src/lib/db.ts'].prisma.patient={findMany:async(input)=>{args=input;return [{id:'fake',patientId:'SL01',status:'ACTIVE'}];}};
++ const route=load('src/app/api/admin/search/route.ts',mocks);const result=await route.GET(new NextRequest('https://example.test/api/admin/search?q=sl01'),{});
++ assert.equal(result.status,role?200:401);if(role){assert.equal(args.take,8);assert.deepEqual(args.select,{id:true,patientId:true,status:true});assert.equal(args.where.patientId.mode,'insensitive');}}
++});
++test('SUB_ADMIN cannot change planned study dates',async()=>{
++ const route=load('src/app/api/admin/patients/[id]/schedule/route.ts',access('SUB_ADMIN'));
++ for(const method of ['POST','DELETE'])assert.equal((await route[method](new NextRequest('https://example.test/api/admin/patients/fake/schedule',{method,body:JSON.stringify({date:'2026-12-05'})}),{params:Promise.resolve({id:'fake'})})).status,403);
++});
++test('instruction progress is saved and FINISH requires the last step',async()=>{
++ let current={id:'fake-session',patientId:'fake-patient',status:'ACTIVE',instructionStep:0,sessionStartedAt:new Date(),stimulationStartedAt:null,instructionsCompletedAt:null,consents:[{kind:'STUDY',choice:true},{kind:'VIDEO',choice:false}],preTreatmentSurvey:{kssScore:4}};
++ class AccessError extends Error{constructor(status,message){super(message);this.status=status;}}
++ const route=load('src/app/api/patient/session/route.ts',{
++ 'src/lib/consent.ts':{consentNotConfigured:()=>false},'src/lib/patient-access.ts':{requirePatient:async()=>({session:{patientRecordId:'fake-patient',codeAssignmentId:'fake-session'},assignment:current}),PatientAccessError:AccessError,patientError:(e)=>Response.json({error:e.message},{status:e.status||500})},
++ 'src/lib/patientCode.ts':{lockPatient:async()=>{}},'src/lib/db.ts':{prisma:{$transaction:async(fn)=>fn({codeAssignment:{findUnique:async()=>current,update:async({data})=>{current={...current,...data};}}})}},
++ });
++ const post=body=>route.POST(new NextRequest('https://example.test/api/patient/session',{method:'POST',body:JSON.stringify(body)}));
++ assert.equal((await post({event:'FINISH'})).status,409);
++ assert.equal((await post({event:'STEP',step:1})).status,200);assert.equal(current.instructionStep,1);
++ assert.equal((await post({event:'STEP',step:10})).status,409);
++ assert.equal((await post({event:'STEP',step:9})).status,200);assert.ok(current.stimulationStartedAt instanceof Date);
++ assert.equal((await post({event:'STEP',step:10})).status,200);assert.equal((await post({event:'FINISH'})).status,200);
++ assert.ok(current.instructionsCompletedAt instanceof Date);
++});
++test('upload preparation uses a retry identifier and does not duplicate the recording',async()=>{
++ let creates=0,record=null;
++ const route=load('src/app/api/patient/recordings/route.ts',{
++ 'src/lib/patient-access.ts':{requirePatient:async()=>({session:{patientRecordId:'fake-patient',codeAssignmentId:'fake-session'},assignment:{id:'fake-session',status:'ACTIVE',consents:[{kind:'VIDEO',choice:true}]}}),patientError:()=>Response.json({},{status:500})},
++ 'src/lib/db.ts':{prisma:{videoRecording:{upsert:async({create,update,where})=>{assert.deepEqual(update,{});assert.ok(where.uploadRequestId);if(!record){creates++;record={id:'fake-recording',...create};}return record;}}}},
++ });
++ const body={status:'PENDING',uploadRequestId:'00000000-0000-4000-8000-000000000001',startedAt:'2026-01-01T10:00:00Z',endedAt:'2026-01-01T10:30:00Z'};
++ for(let i=0;i<2;i++)assert.equal((await route.POST(new NextRequest('https://example.test/api/patient/recordings',{method:'POST',body:JSON.stringify(body)}))).status,200);
++ assert.equal(creates,1);
++});
++test('core text and action color pairs meet 4.5:1 contrast',()=>{
++ const luminance=hex=>{const c=hex.match(/\w\w/g).map(h=>parseInt(h,16)/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4);return c[0]*.2126+c[1]*.7152+c[2]*.0722;};
++ for(const [fg,bg] of [['2D3748','FFFFFF'],['4A5568','F0F4F8'],['FFFFFF','0F766E'],['071B19','0D9488'],['276749','F0FFF4'],['9B2C2C','FFF5F5'],['FFFFFF','2C5282'],['E2E8F0','0F2137'],['704414','FFF9ED']]){const a=luminance(fg),b=luminance(bg);assert.ok((Math.max(a,b)+.05)/(Math.min(a,b)+.05)>=4.5,`${fg} on ${bg}`);}
++});
+diff --git a/tests/phase4-preview.tsx b/tests/phase4-preview.tsx
+--- /dev/null
++++ b/tests/phase4-preview.tsx
+@@ -0,0 +1,11 @@
++// Render actual UI components with the fake services supplied by the preview harness.
++// This file is outside the app router and cannot expose a production preview route.
++import { AppFrame } from "../src/components/AppFrame";
++import AdminLayout from "../src/app/admin/(protected)/layout";
++import Dashboard from "../src/app/admin/(protected)/page";
++import Camera from "../src/app/video-recording-start/page";
++import Login from "../src/app/login/page";
++export async function preview(kind: "admin" | "camera" | "login") {
++  const content = kind === "admin" ? await AdminLayout({ children: await Dashboard() }) : kind === "camera" ? <Camera /> : <Login />;
++  return <AppFrame>{content}</AppFrame>;
++}
+diff --git a/tests/phase2-correctness.test.cjs b/tests/phase2-correctness.test.cjs
+--- a/tests/phase2-correctness.test.cjs
++++ b/tests/phase2-correctness.test.cjs
+@@ -21,7 +21,7 @@
+ function completionFixture(fail = false) {
+   let survey = null; let completes = 0; const events = [];
+   const assignment = { id: 'fake-session', patientId: 'fake-patient', status: 'ACTIVE', preTreatmentSurvey: { kssScore: 4 }, codeId: 'fake-code', sessionCompletedAt: null,
+-    sessionStartedAt: new Date(), stimulationStartedAt: new Date(), consents: [{ kind: 'STUDY', choice: true }] };
++    instructionsCompletedAt: new Date(), sessionStartedAt: new Date(), stimulationStartedAt: new Date(), consents: [{ kind: 'STUDY', choice: true }] };
+   const tx = {
+     alertSettings: { findUnique: async () => null }, studySettings: { findFirst: async () => null },
+     $executeRaw: async () => events.push('lock'),
+diff --git a/tests/flow-admin-reliability.test.cjs b/tests/flow-admin-reliability.test.cjs
+--- a/tests/flow-admin-reliability.test.cjs
++++ b/tests/flow-admin-reliability.test.cjs
+@@ -66,7 +66,7 @@
+  const old=process.env.VERCEL;process.env.VERCEL='1';try{const {patientLoginKeys}=load('src/lib/patient-login-attempts.ts',{'src/lib/db.ts':{prisma:{}}});const keys=patientLoginKeys(new NextRequest('https://example.test',{headers:{'x-forwarded-for':'192.0.2.99','x-vercel-forwarded-for':'192.0.2.1, 192.0.2.2'}}),'sl01');assert.deepEqual(keys,['id:SL01','ip:192.0.2.1']);}finally{if(old===undefined)delete process.env.VERCEL;else process.env.VERCEL=old;}
+ });
+ test('production consent placeholders block continuation',()=>{
+- const old=process.env.VERCEL_ENV;process.env.VERCEL_ENV='production';try{const consent=load('src/lib/consent.ts');assert.equal(consent.consentNotConfigured(),true);assert.equal(consent.CONSENT_CONFIGURATION_ERROR,'Consent text is not configured. Please contact the study team.');}finally{if(old===undefined)delete process.env.VERCEL_ENV;else process.env.VERCEL_ENV=old;}
++ const old=process.env.VERCEL_ENV;process.env.VERCEL_ENV='production';try{const consent=load('src/lib/consent.ts');const previous=consent.CONSENT_TEXT;consent.CONSENT_TEXT='[CONSENT TEXT FROM IRB]';assert.equal(consent.consentNotConfigured(),true);consent.CONSENT_TEXT=previous;assert.equal(consent.CONSENT_CONFIGURATION_ERROR,'Consent text is not configured. Please contact the study team.');}finally{if(old===undefined)delete process.env.VERCEL_ENV;else process.env.VERCEL_ENV=old;}
+ });
+ test('SUB_ADMIN may edit name/DOB but not arbitrary profile fields; mutation is audited',async()=>{
+  const session={adminRecordId:'fake-admin',email:'fake@example.test',role:'SUB_ADMIN',iat:Math.floor(Date.now()/1000)-1,exp:Math.floor(Date.now()/1000)+300};const events=[];let updated;

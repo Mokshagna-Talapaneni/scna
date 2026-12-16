@@ -1,6 +1,7 @@
 "use client";
 
-import { DateOfBirthSelect } from "@/components/DateOfBirthSelect";
+import { DateRangeFilter } from "@/components/DateRangeFilter";
+import { filterDateError } from "@/lib/date-range";
 import { useAdminSession } from "@/components/AdminSessionContext";
 import { formatStudyTime, studyDateKey, formatCalendarDate } from "@/lib/study-time";
 import { downloadAdminExport } from "@/lib/admin-export";
@@ -40,6 +41,7 @@ export default function AdminChatLogsPage() {
   const [q, setQ] = useState("");
   const [start, setStart] = useState("");
   const [end, setEnd] = useState("");
+  const rangeError = filterDateError(start, end);
 
   useEffect(() => {
     const loadPatients = async () => {
@@ -61,6 +63,7 @@ export default function AdminChatLogsPage() {
   }, []);
 
   const fetchLogs = async () => {
+    if (rangeError) { setError(rangeError); return; }
     setLoading(true);
     setError(null);
     try {
@@ -116,7 +119,7 @@ export default function AdminChatLogsPage() {
       <h1 className="page-title">Chat Logs</h1>
       <p className="page-subtitle">Filter by patient, date, or keyword. Export visible logs as CSV or TXT.</p>
 
-      <div className="admin-filter-grid">
+      <div className="admin-filter-grid compact-filter-bar">
         <label className="form-label">
           Patient
           <select className="form-input" value={patientFilter} onChange={(e) => setPatientFilter(e.target.value)}>
@@ -128,20 +131,19 @@ export default function AdminChatLogsPage() {
             ))}
           </select>
         </label>
-        <DateOfBirthSelect label="Start date (MM/DD/YYYY)" required={false} value={start} onChange={setStart} />
-        <DateOfBirthSelect label="End date (MM/DD/YYYY)" required={false} value={end} onChange={setEnd} />
+        <DateRangeFilter start={start} end={end} onStartChange={setStart} onEndChange={setEnd} />
         <label className="form-label">
           Keyword
           <input className="form-input" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search text" />
         </label>
         <div className="button-row" style={{ alignSelf: "end" }}>
-          <button className="btn btn-primary" onClick={fetchLogs} disabled={loading}>
+          <button className="btn btn-primary" onClick={fetchLogs} disabled={loading || !!rangeError}>
             {loading ? "Loading..." : "Apply filters"}
           </button>
-          <button className="btn btn-outline" onClick={exportCsv} disabled={!logs.length}>
+          <button className="btn btn-outline" onClick={exportCsv} disabled={!logs.length || !!rangeError}>
             Export CSV
           </button>
-          <button className="btn btn-outline" onClick={exportTxt} disabled={!logs.length}>
+          <button className="btn btn-outline" onClick={exportTxt} disabled={!logs.length || !!rangeError}>
             Export TXT
           </button>
         </div>

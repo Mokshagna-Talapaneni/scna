@@ -34,6 +34,7 @@ export default async function AdminDashboardPage() {
       lastName: true,
       status: true,
       lastLoginAt: true,
+      createdAt: true,
       codes: {
         select: { status: true },
       },
@@ -49,7 +50,7 @@ export default async function AdminDashboardPage() {
     .filter((p) => p.available <= settings.lowCodeThreshold);
 
   const inactive = patients.filter(
-    (p) => daysAgo(p.lastLoginAt) >= settings.inactiveDaysThreshold && p.status === PatientStatus.ACTIVE
+    (p) => daysAgo(p.lastLoginAt ?? p.createdAt) >= settings.inactiveDaysThreshold && p.status === PatientStatus.ACTIVE
   );
 
   return (

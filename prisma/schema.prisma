@@ -70,6 +70,7 @@ enum ConsentKind {
 }
 
 model Patient {
+  plannedSessions PlannedSession[]
   preTreatmentSurveys PreTreatmentSurvey[]
   adverseEventAlerts AdverseEventAlert[]
   consents         ConsentRecord[]
@@ -120,6 +121,8 @@ model StimulationCode {
 }
 
 model CodeAssignment {
+  instructionStep Int @default(0)
+  instructionsCompletedAt DateTime?
   preTreatmentSurvey PreTreatmentSurvey?
   adverseEventAlerts AdverseEventAlert[]
   sessionStartedAt     DateTime?
@@ -214,6 +217,7 @@ model PatientActivity {
 }
 
 model VideoRecording {
+  uploadRequestId String? @unique
   id               String               @id @default(cuid())
   patientId        String
   codeAssignmentId String?
@@ -409,4 +413,13 @@ model LoginAttempt {
   success Boolean
   createdAt DateTime @default(now())
   @@index([key, createdAt])
+}
+
+model PlannedSession {
+  id String @id @default(cuid())
+  patientId String
+  plannedFor DateTime @db.Date
+  createdAt DateTime @default(now())
+  patient Patient @relation(fields: [patientId], references: [id])
+  @@unique([patientId, plannedFor])
 }
