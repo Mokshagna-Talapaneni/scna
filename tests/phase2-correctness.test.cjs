@@ -79,7 +79,7 @@ test('contact succeeds if either channel works and persists both failures indepe
   for (const [emailSent, smsSent] of [[true, false], [false, true], [false, false]]) {
     let stored;
     const route = load('src/app/api/patient/contact/route.ts', {
-      'src/lib/patient-access.ts': { requirePatient: async () => ({ session }), patientError: () => Response.json({}, { status: 500 }) },
+      'src/lib/patient-access.ts': { requirePatientIdentity: async () => session, patientError: () => Response.json({}, { status: 500 }) },
       'src/lib/contact-delivery.ts': { deliverContact: async () => ({ emailSent, smsSent }) },
       'src/lib/db.ts': { prisma: { contactSettings: { findFirst: async () => ({ studyEmail: 'fake@example.test', studyPhone: '+15555550123' }) },
         contactMessage: { create: async () => ({ id: 'fake-message' }), update: async ({ data }) => { stored = data; } } } },

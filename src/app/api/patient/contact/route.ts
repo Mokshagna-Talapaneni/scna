@@ -1,12 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
-import { requirePatient, patientError, PatientAccessError } from "@/lib/patient-access";
+import { requirePatientIdentity, patientError, PatientAccessError } from "@/lib/patient-access";
+import { getPatientSessionFromCookies } from "@/lib/auth";
 import { deliverContact } from "@/lib/contact-delivery";
 import { readJsonLimited } from "@/lib/request-body";
 export const runtime = "nodejs";
 export async function POST(req: NextRequest) {
   try {
-    const { session } = await requirePatient(req);
+    const session = await requirePatientIdentity(getPatientSessionFromCookies(req.cookies));
     const body = await readJsonLimited(req, 8192) as { message?: string };
     if (typeof body?.message !== "string" || !body.message.trim() || body.message.length > 4000) throw new PatientAccessError(400, "Enter a message of 1–4000 characters.");
     const settings = await prisma.contactSettings.findFirst({ orderBy: { createdAt: "desc" } });

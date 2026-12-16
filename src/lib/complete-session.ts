@@ -4,7 +4,7 @@ import { lockPatient } from "./patientCode";
 import { PatientAccessError } from "./patient-access";
 import { validatePostSurvey } from "./survey-validation";
 import type { PatientSessionPayload } from "./session";
-export async function completeSession(session: PatientSessionPayload, answers: ReturnType<typeof validatePostSurvey>) {
+export async function completeSession(session: PatientSessionPayload & { codeAssignmentId: string }, answers: ReturnType<typeof validatePostSurvey>) {
   return prisma.$transaction(async (tx) => {
     await lockPatient(tx, session.patientRecordId);
     const assignment = await tx.codeAssignment.findFirst({ where: { id: session.codeAssignmentId, patientId: session.patientRecordId, patient: { status: "ACTIVE" } }, include: { consents: true, preTreatmentSurvey: true } });

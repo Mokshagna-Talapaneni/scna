@@ -33,14 +33,13 @@ export async function POST(req: NextRequest) {
     if (!patient) return invalid();
     // Assignment helper owns CODE_ASSIGNED logging; do not duplicate it here.
     const assignment = await ensureTodayCodeForPatient(patient.id);
-if (!assignment) return NextResponse.json({ error: "No session code is available right now. Please contact the study team." }, { status: 409 });
-    if (assignment.status === "REDEEMED" || assignment.sessionCompletedAt) return NextResponse.json({ error: "You have already completed today's session. Thank you! Please come back tomorrow." }, { status: 409 });
-    if (assignment.status !== "ACTIVE") return NextResponse.json({ error: "No session code is available right now. Please contact the study team." }, { status: 409 });
+    const activeAssignment = assignment?.status === "ACTIVE" && !assignment.sessionCompletedAt ? assignment : null;
     await prisma.patient.update({ where: { id: patient.id }, data: { lastLoginAt: new Date() } });
     await prisma.patientActivity.create({ data: { patientId: patient.id, type: "LOGIN", note: "Patient logged in" } });
     const response = NextResponse.json({ patientId: patient.patientId, name: [patient.firstName, patient.lastName].filter(Boolean).join(" ") || null,
-      todaysCode: assignment.code.code, assignedFor: assignment.assignedFor.toISOString(), status: "assigned" }, { headers: { "Cache-Control": "no-store" } });
-    setPatientSessionCookie(response, { patientRecordId: patient.id, patientId: patient.patientId, codeAssignmentId: assignment.id, ...sessionTimes() });
+      todaysCode: activeAssignment?.code.code ?? null, assignedFor: activeAssignment?.assignedFor.toISOString() ?? null,
+      status: activeAssignment ? "assigned" : "signed-in" }, { headers: { "Cache-Control": "no-store" } });
+    setPatientSessionCookie(response, { patientRecordId: patient.id, patientId: patient.patientId, codeAssignmentId: activeAssignment?.id ?? null, ...sessionTimes() });
     return response;
   } catch (err) {
     console.error("POST /api/patient/login error", err instanceof Error ? err.message : "Unknown error");

@@ -19,9 +19,9 @@ function loginFixture(assignment,throwError=false){
  'src/lib/patientCode.ts':{getStudyTimezone:async()=> 'America/Phoenix',ensureTodayCodeForPatient:async()=>{if(throwError)throw Error('Fake database failure');return assignment;}},
  'src/lib/auth.ts':{setPatientSessionCookie:()=>{}}});
 }
-test('verified patient gets distinct no-code and completed-session 409s',async()=>{
- for(const [assignment,message] of [[null,'No session code is available right now. Please contact the study team.'],[{status:'REDEEMED'},"You have already completed today's session. Thank you! Please come back tomorrow."]]){
- const r=await loginFixture(assignment).POST(request('/api/patient/login',{patientId:'SL01',dob:'1990-01-01',pin:'0123'}));assert.equal(r.status,409);assert.equal((await r.json()).error,message);}
+test('verified patient can sign in without a code or after session completion',async()=>{
+ for(const assignment of [null,{status:'REDEEMED'},{status:'ACTIVE',sessionCompletedAt:new Date()}]){
+ const r=await loginFixture(assignment).POST(request('/api/patient/login',{patientId:'SL01',dob:'1990-01-01',pin:'0123'}));assert.equal(r.status,200);const body=await r.json();assert.equal(body.status,'signed-in');assert.equal(body.todaysCode,null);}
 });
 test('unexpected login failure returns 500 rather than credentials failure',async()=>{
  const r=await loginFixture(null,true).POST(request('/api/patient/login',{patientId:'SL01',dob:'1990-01-01',pin:'0123'}));assert.equal(r.status,500);assert.equal((await r.json()).error,'Something went wrong. Please try again or contact the study team.');

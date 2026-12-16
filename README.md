@@ -108,3 +108,9 @@ Apply `20261204120000_phase4_experience` before serving this version. It adds in
 Instruction navigation is saved server-side. Refresh returns to the saved step; completed survey answers are never loaded into an editable survey. Video uploads show progress and make up to three application-level attempts using one pending recording ID; explicit retry and continuation without a saved recording are available on failure. Browsers warn before leaving while a recording is unsaved. A forced tab/browser close can still discard unsaved in-memory video; instruction resume is not video-byte recovery.
 
 See [Phase 4 handoff](docs/phase-4-branding-redesign.md) for files, migration details, checks and fake-data manual testing.
+
+## Phase 5 reliability
+
+Run `npm test` for the fake-data unit and API-handler integration tests. See the
+[Phase 5 handoff](docs/phase-5-reliability.md) for the browser test, authenticated
+health probe, and manual checks.

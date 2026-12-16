@@ -73,6 +73,9 @@ legend { font-weight: 600; color: var(--brand-navy); }
 .scna-brand span { display: block; font-size: .875rem; line-height: 1.4; margin-top: .2rem; color: var(--brand-navy); }
 .brand-break { display: none; }
 .header-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .65rem; }
+.portal-links { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+.portal-links .btn { white-space: nowrap; }
+.site-header-inner:has(.portal-links) { flex-wrap: wrap; }
 .workspace-main { flex: 1; width: 100%; }
 .participant-mode .page-container { max-width: 880px; margin: 2.5rem auto 3rem; padding: 2.5rem; background: var(--surface); border: 1px solid var(--border); border-radius: 24px; box-shadow: var(--shadow-soft); }
 .participant-mode .instructions-main .page-container { max-width: 1320px; background: transparent; border: 0; box-shadow: none; padding: 0 1.5rem; }
@@ -118,9 +121,13 @@ progress::-moz-progress-bar { background: var(--action); }
 /* Study team workspace */
 .admin-topbar { position: fixed; inset: 0 0 auto; height: 90px; z-index: 100; display: flex; gap: 1.1rem; align-items: center; padding: 1rem 1.75rem; border-top: 3px solid var(--ua-red); border-bottom: 1px solid var(--border); background: var(--surface); }
 .admin-topbar .scna-brand { flex: 0 1 290px; }.admin-topbar .scna-brand span { max-width: 240px; font-size: .8rem; }
+.admin-topbar .portal-links { flex: 0 0 auto; flex-wrap: nowrap; }
 .admin-global-search { position: relative; flex: 1; max-width: 430px; min-width: 180px; }
 .admin-global-search > span { position: absolute; left: .8rem; top: .45rem; font-size: 1.5rem; color: var(--text-muted); }
 .admin-global-search input { padding-left: 2.4rem !important; background: var(--bg) !important; }
+@media (min-width: 801px) and (max-width: 1250px) {
+  .admin-topbar .staff-identity > span:first-child { display: none; }
+}
 .search-results { position: absolute; top: calc(100% + .5rem); left: 0; right: 0; background: var(--surface); border: 1px solid var(--border); box-shadow: var(--shadow-soft); border-radius: 14px; padding: .75rem; max-height: 360px; overflow: auto; }
 .search-results a { display: flex; justify-content: space-between; gap: 1rem; padding: .75rem; border-radius: 8px; text-decoration: none; }
 .search-results a:hover { background: var(--tint-blue); }.search-results p:empty { display: none; }.search-results span { color: var(--text-muted); font-size: .8rem; }
@@ -206,6 +213,18 @@ html[data-contrast=high] :is(.admin-panel, .survey-field, .scroll-box, .video-st
   .patient-progress li.current { flex: 1; justify-content: center; text-align: left; }
   .participant-mode .site-header .btn { font-size: 1.125rem; }
   .header-actions > .btn { flex: 1 1 150px; }
+}
+
+@media (max-width: 800px) {
+  .admin-topbar { height: 180px; }
+  .admin-topbar .portal-links { grid-column: 1 / -1; grid-row: 2; }
+  .admin-topbar .admin-global-search { grid-row: 3; min-width: 0; }
+  .admin-sidebar { top: 180px; }
+  .admin-content { padding-top: 202px; }
+}
+@media (min-width: 801px) and (max-width: 1050px) {
+  .admin-topbar { gap: .65rem; padding-inline: 1rem; }
+  .admin-topbar .scna-brand { flex-basis: 112px; }
 }
 @media (max-width: 480px) {
   .patient-progress .progress-marker { width: 22px; height: 22px; font-size: .8rem; }
